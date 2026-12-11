@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/va-core", "crates/va-audio", "crates/va-clinic", "crates/va-telephony", "crates/va-server"]
+members = ["crates/va-core", "crates/va-audio", "crates/va-clinic", "crates/va-telephony", "crates/va-dialog", "crates/va-server"]
 resolver = "2"
 
 [workspace.package]
@@ -17,5 +17,6 @@ base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"
 futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
