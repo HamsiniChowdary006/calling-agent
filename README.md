@@ -2,7 +2,8 @@
 
 A production-grade **inbound** calling automation agent for India: a caller
 dials a DID number, hears an AI assistant in their own language, and gets
-their task done (FAQ, booking, status, complaint, human handoff) — with
+their clinic task done (book/reschedule/cancel appointments, doctor
+availability, timings, location, fees enquiries, human handoff) — with
 barge-in, code-mixed speech handling, and full call records.
 
 Built in Rust for low, flat latency under concurrency. Trained/evaluated
@@ -10,7 +11,9 @@ with public Indian-language speech datasets (see `docs/DATASETS.md`).
 
 ## Status
 
-PR 1 (foundation) and PR 2 (audio pipeline) are implemented locally: core call state machine,
+PR 1 (foundation), PR 2 (audio pipeline) and the clinic domain
+(`va-clinic`: booking engine, safety guardrails, demo clinic config)
+are implemented locally — 31 tests green: core call state machine,
 barge-in epochs, 11-language model, generic intents/slots, PII helpers,
 a zero-default spend guard (`BudgetGuard`), and a health-check server.
 **Budget constraint: ₹0 to build and demo** — see `docs/ZERO_BUDGET.md`. See `docs/SLICES.md` for the full PR sequence
