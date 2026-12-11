@@ -10,7 +10,7 @@ with public Indian-language speech datasets (see `docs/DATASETS.md`).
 
 ## Status
 
-PR 1 (foundation) is implemented locally: core call state machine,
+PR 1 (foundation) and PR 2 (audio pipeline) are implemented locally: core call state machine,
 barge-in epochs, 11-language model, generic intents/slots, PII helpers,
 a zero-default spend guard (`BudgetGuard`), and a health-check server.
 **Budget constraint: ₹0 to build and demo** — see `docs/ZERO_BUDGET.md`. See `docs/SLICES.md` for the full PR sequence
