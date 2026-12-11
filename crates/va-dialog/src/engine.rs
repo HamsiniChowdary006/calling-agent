@@ -114,8 +114,23 @@ impl DialogEngine {
         engine
     }
 
+    pub fn with_shared_schedule(
+        config: ClinicConfig,
+        llm: Box<dyn LlmProvider>,
+        tts: Box<dyn TtsProvider>,
+        schedule: std::sync::Arc<std::sync::Mutex<va_clinic::Schedule>>,
+    ) -> Self {
+        let mut engine = Self::new(config, llm, tts);
+        engine.executor = crate::tools::ToolExecutor::with_shared_schedule(schedule);
+        engine
+    }
+
     pub fn bookings(&self) -> Vec<va_clinic::Booking> {
-        self.executor.schedule.bookings()
+        self.executor
+            .schedule
+            .lock()
+            .map(|s| s.bookings())
+            .unwrap_or_default()
     }
 
     pub fn greeting(&self, language: Language) -> String {
@@ -405,6 +420,47 @@ mod tests {
         let stt = FakeStt::from_texts(&[], Language::EnIn);
         let t = e.handle_audio(&mut s, &stt, &[0i16; 320]).unwrap();
         assert!(t.reply_text.contains("repeat"));
+    }
+
+    #[test]
+    fn concurrent_calls_share_schedule_without_lost_bookings() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(va_clinic::Schedule::new()));
+        let run = |shared: std::sync::Arc<std::sync::Mutex<va_clinic::Schedule>>,
+                   slot: &str,
+                   name: &str| {
+            let cfg = ClinicConfig::demo();
+            let mut e = DialogEngine::with_shared_schedule(
+                cfg.clone(),
+                Box::new(FakeLlm::for_config(&cfg)),
+                Box::new(FakeTts),
+                shared,
+            );
+            let mut s = session();
+            e.handle_utterance(&mut s, "book dr rao tomorrow", None)
+                .unwrap();
+            e.handle_utterance(
+                &mut s,
+                &format!("{slot}, my name is {name}, phone nine eight seven six five four three two one zero, dr rao tomorrow"),
+                None,
+            )
+            .unwrap();
+            e.handle_utterance(&mut s, "yes confirm", None)
+                .unwrap()
+                .outcome
+        };
+        let h1 = std::thread::spawn({
+            let s = shared.clone();
+            move || run(s, "ten", "Asha")
+        });
+        let h2 = std::thread::spawn({
+            let s = shared.clone();
+            move || run(s, "eleven", "Meena")
+        });
+        let o1 = h1.join().unwrap();
+        let o2 = h2.join().unwrap();
+        assert!(matches!(o1, TurnOutcome::Booked { .. }), "{o1:?}");
+        assert!(matches!(o2, TurnOutcome::Booked { .. }), "{o2:?}");
+        assert_eq!(shared.lock().unwrap().bookings().len(), 2);
     }
 
     #[test]

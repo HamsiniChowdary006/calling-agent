@@ -331,6 +331,30 @@ pub fn parse_time(text: &str) -> Option<String> {
 /// post-LLM sanity layer. Doctor matching is driven by the clinic
 /// config's doctor list (id + surname token) — nothing is assumed
 /// about which doctors exist. `today` is injected for testability.
+/// Remove ISO dates (YYYY-MM-DD) so their digits are never mistaken
+/// for a time ("12:14") or a phone number.
+pub fn remove_iso_dates(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_iso = i + 10 <= bytes.len()
+            && bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
+            && bytes[i + 4] == b'-'
+            && bytes[i + 5..i + 7].iter().all(|b| b.is_ascii_digit())
+            && bytes[i + 7] == b'-'
+            && bytes[i + 8..i + 10].iter().all(|b| b.is_ascii_digit());
+        if is_iso {
+            out.push(' ');
+            i += 10;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
 pub fn extract_slots_with_today(text: &str, today: &str, doctors: &[(String, String)]) -> Slots {
     let lower = text.to_lowercase();
     let mut slots = Slots::default();
@@ -348,8 +372,9 @@ pub fn extract_slots_with_today(text: &str, today: &str, doctors: &[(String, Str
         }
     }
     slots.date = parse_date(text, today);
-    slots.slot = parse_time(text);
-    slots.phone_last4 = phone_last4(text);
+    let without_dates = remove_iso_dates(text);
+    slots.slot = parse_time(&without_dates);
+    slots.phone_last4 = phone_last4(&without_dates);
     if let Some(idx) = lower.find("apt-") {
         let rest: String = lower[idx..].chars().take(8).collect();
         slots.reference = Some(rest.to_uppercase());
@@ -432,6 +457,15 @@ mod tests {
         assert_eq!(parse_time("5 pm").unwrap(), "17:00");
         assert_eq!(parse_time("shaam paanch baje").unwrap(), "17:00");
         assert_eq!(parse_time("eleven").unwrap(), "11:00");
+    }
+
+    #[test]
+    fn iso_date_digits_are_not_a_time_or_phone() {
+        let doctors = vec![("dr-rao".to_string(), "Dr. Rao".to_string())];
+        let s = extract_slots_with_today("book dr rao 2026-12-14", "2026-12-11", &doctors);
+        assert_eq!(s.date.as_deref(), Some("2026-12-14"));
+        assert_eq!(s.slot, None);
+        assert_eq!(s.phone_last4, None);
     }
 
     #[test]
