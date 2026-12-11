@@ -443,6 +443,30 @@ impl BudgetGuard {
         self.spent_paise = self.spent_paise.saturating_add(actual_paise);
     }
 
+    /// Caps from environment (trial setup). Unset/invalid = ₹0 caps:
+    /// paid providers stay refused until caps are set deliberately.
+    /// BUDGET_PERIOD_CAP_PAISE, BUDGET_PER_CALL_CAP_PAISE,
+    /// BUDGET_PER_CALL_MAX_MINUTES.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> Self {
+        let parse_u64 = |k: &str| {
+            get(k)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        Self {
+            period_cap_paise: parse_u64("BUDGET_PERIOD_CAP_PAISE"),
+            spent_paise: 0,
+            per_call_cap_paise: parse_u64("BUDGET_PER_CALL_CAP_PAISE"),
+            per_call_max_minutes: get("BUDGET_PER_CALL_MAX_MINUTES")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(5),
+        }
+    }
+
     /// Estimated cost of one inbound call in paise.
     /// `telephony_paise_per_min`, `stt_paise_per_min` are per-minute rates;
     /// `tts_paise_per_1000_chars` is the TTS rate; LLM is a flat estimate.
@@ -468,6 +492,25 @@ impl BudgetGuard {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn budget_guard_from_env_lookup() {
+        let g = BudgetGuard::from_lookup(|_| None);
+        assert_eq!(g.period_cap_paise, 0);
+        assert!(!g.can_spend(1, 0, 0));
+        let mut g = BudgetGuard::from_lookup(|k| match k {
+            "BUDGET_PERIOD_CAP_PAISE" => Some("100000".into()),
+            "BUDGET_PER_CALL_CAP_PAISE" => Some("600".into()),
+            "BUDGET_PER_CALL_MAX_MINUTES" => Some("5".into()),
+            _ => None,
+        });
+        assert_eq!(g.period_cap_paise, 100000);
+        assert!(g.can_spend(491, 0, 0));
+        g.record(99_800);
+        assert!(!g.can_spend(491, 0, 0));
+        let g = BudgetGuard::from_lookup(|_| Some("not-a-number".into()));
+        assert_eq!(g.period_cap_paise, 0);
+    }
 
     #[test]
     fn zero_budget_blocks_all_paid_steps() {
