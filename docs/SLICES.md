@@ -39,8 +39,14 @@
   recording consent gate, retention sweep, append-only audit log,
   bookings persisted per turn and restored at startup, token-gated
   admin API (disabled when no token configured).
-- **PR7 training + eval**: dataset manifest/download, WER harness,
-  fine-tune + ONNX export, golden-call suite per language. Needs: HF token.
+- **PR7 training + eval** (this PR): `va-eval` (WER/CER, dataset
+  manifest with commercial-license gate, golden-scenario runner —
+  12 scenarios pass), `training/` (manifest-gated downloader, WER
+  eval script, fine-tune dry-run/training script, speech sidecar
+  implementing the PR5 contract with stub + transformers modes).
+  No model was trained in this PR (no GPU/datasets yet); promotion
+  rule: WER must improve on held-out clinic eval. Needs later: HF
+  token + GPU host for real training.
 - **PR8 admin UI + simulator**: dashboard (calls, transcripts, quality),
   browser-mic simulator, Playwright driver with screenshots.
 - **PR9 ship**: Docker, CI (fmt/clippy/test/audit), load test, clean-clone

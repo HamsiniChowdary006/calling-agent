@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/va-core", "crates/va-audio", "crates/va-clinic", "crates/va-telephony", "crates/va-dialog", "crates/va-store", "crates/va-server"]
+members = ["crates/va-core", "crates/va-audio", "crates/va-clinic", "crates/va-telephony", "crates/va-dialog", "crates/va-store", "crates/va-eval", "crates/va-server"]
 resolver = "2"
 
 [workspace.package]

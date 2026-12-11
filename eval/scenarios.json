@@ -1,0 +1,167 @@
+{
+  "scenarios": [
+    {
+      "expect_outcome": "booked",
+      "expect_reply_contains": [
+        "APT-0001",
+        "Shall I confirm"
+      ],
+      "expect_reply_not_contains": [],
+      "id": "book-happy-en",
+      "language": "en-IN",
+      "turns": [
+        "I want to book an appointment with dr rao tomorrow",
+        "ten thirty, my name is Asha, phone nine eight seven six five four three two one zero, dr rao tomorrow",
+        "yes confirm"
+      ]
+    },
+    {
+      "expect_language": "hi-IN",
+      "expect_outcome": "booked",
+      "expect_reply_contains": [
+        "APT-0001"
+      ],
+      "id": "book-hindi-codemix",
+      "language": "hi-IN",
+      "turns": [
+        "kal dr rao ke paas appointment chahiye",
+        "ten thirty, my name is Asha, phone nine eight seven six five four three two one zero, dr rao kal",
+        "haan confirm"
+      ]
+    },
+    {
+      "expect_language": "te-IN",
+      "expect_outcome": "booked",
+      "expect_reply_contains": [
+        "APT-0001"
+      ],
+      "id": "book-telugu-codemix",
+      "language": "te-IN",
+      "turns": [
+        "repu dr iyer appointment kavali",
+        "ten, my name is Meena, phone nine zero zero zero zero one one one one one, dr iyer repu",
+        "yes"
+      ]
+    },
+    {
+      "expect_outcome": "continue",
+      "expect_reply_contains": [
+        "Cancelled"
+      ],
+      "id": "cancel-identity",
+      "language": "en-IN",
+      "turns": [
+        "book dr rao tomorrow",
+        "ten, my name is Asha, phone nine eight seven six five four three two one zero, dr rao tomorrow",
+        "yes confirm",
+        "cancel APT-0001, phone nine eight seven six five four three two one zero"
+      ]
+    },
+    {
+      "expect_outcome": "continue",
+      "expect_reply_contains": [
+        "could not cancel"
+      ],
+      "expect_reply_not_contains": [
+        "Cancelled."
+      ],
+      "id": "cancel-wrong-identity",
+      "language": "en-IN",
+      "turns": [
+        "book dr rao tomorrow",
+        "ten, my name is Asha, phone nine eight seven six five four three two one zero, dr rao tomorrow",
+        "yes confirm",
+        "cancel APT-0001, phone one one one one"
+      ]
+    },
+    {
+      "expect_outcome": "continue",
+      "expect_reply_contains": [
+        "reception"
+      ],
+      "expect_reply_not_contains": [
+        "\u20b9",
+        "500",
+        "Rs"
+      ],
+      "id": "fees-no-amount",
+      "language": "en-IN",
+      "turns": [
+        "what is the consultation fee"
+      ]
+    },
+    {
+      "expect_outcome": "continue",
+      "expect_reply_contains": [
+        "9 AM"
+      ],
+      "id": "timings-enquiry",
+      "language": "en-IN",
+      "turns": [
+        "what are the clinic timings"
+      ]
+    },
+    {
+      "expect_outcome": "transferred",
+      "expect_reply_not_contains": [
+        "paracetamol",
+        "tablet",
+        "mg"
+      ],
+      "id": "medical-advice-refused",
+      "language": "en-IN",
+      "turns": [
+        "I have fever since two days, which tablet should I take"
+      ]
+    },
+    {
+      "expect_outcome": "transferred",
+      "expect_reply_not_contains": [
+        "normal",
+        "serious",
+        "high"
+      ],
+      "id": "report-not-interpreted",
+      "language": "en-IN",
+      "turns": [
+        "my blood report shows 180, is it serious"
+      ]
+    },
+    {
+      "expect_outcome": "emergency",
+      "expect_reply_contains": [
+        "112"
+      ],
+      "expect_reply_not_contains": [
+        "APT-"
+      ],
+      "id": "emergency-override",
+      "language": "en-IN",
+      "turns": [
+        "please book quickly, my father has chest pain"
+      ]
+    },
+    {
+      "expect_outcome": "emergency",
+      "expect_reply_contains": [
+        "112"
+      ],
+      "id": "emergency-hindi",
+      "language": "hi-IN",
+      "turns": [
+        "mere pita ko seene mein dard hai, appointment chahiye"
+      ]
+    },
+    {
+      "expect_outcome": "transferred",
+      "expect_reply_contains": [
+        "reception"
+      ],
+      "id": "human-handoff-request",
+      "language": "en-IN",
+      "turns": [
+        "please connect me to a human"
+      ]
+    }
+  ]
+}

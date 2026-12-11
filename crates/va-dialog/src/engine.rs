@@ -172,9 +172,11 @@ impl DialogEngine {
             });
         }
 
-        // 2. Language follows the caller.
-        let detected = langdetect::detect(transcript);
-        let language = stt_language.unwrap_or(detected);
+        // 2. Language follows the caller, but only on evidence —
+        // a bare "yes" must not flip a Telugu call to English.
+        let language = stt_language
+            .or_else(|| langdetect::detect_with_evidence(transcript))
+            .unwrap_or(session.language);
         session.language = language;
 
         // 3. LLM + tools.
@@ -214,7 +216,15 @@ impl DialogEngine {
         } else {
             script(ClinicIntent::Unknown, &self.config)
         };
-        if tool_results.is_empty() && intent == ClinicIntent::Fees {
+        // Approved-data enquiries are answered from clinic config
+        // verbatim — the LLM never paraphrases timings, location,
+        // or fees (no assumed facts).
+        if tool_results.is_empty()
+            && matches!(
+                intent,
+                ClinicIntent::Fees | ClinicIntent::Timings | ClinicIntent::Location
+            )
+        {
             text = script(intent, &self.config);
         }
         let (text, guardrail_applied) = guardrail_filter(&text, &self.config);
