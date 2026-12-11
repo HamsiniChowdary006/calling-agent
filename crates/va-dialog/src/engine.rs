@@ -28,6 +28,8 @@ pub enum TurnOutcome {
 
 #[derive(Debug, Clone)]
 pub struct DialogTurn {
+    /// Caller utterance as transcribed (for transcript storage).
+    pub caller_text: String,
     pub reply_text: String,
     pub audio_frames: Vec<Vec<i16>>,
     pub epoch: u64,
@@ -101,6 +103,21 @@ impl DialogEngine {
         }
     }
 
+    pub fn with_schedule(
+        config: ClinicConfig,
+        llm: Box<dyn LlmProvider>,
+        tts: Box<dyn TtsProvider>,
+        schedule: va_clinic::Schedule,
+    ) -> Self {
+        let mut engine = Self::new(config, llm, tts);
+        engine.executor = crate::tools::ToolExecutor::with_schedule(schedule);
+        engine
+    }
+
+    pub fn bookings(&self) -> Vec<va_clinic::Booking> {
+        self.executor.schedule.bookings()
+    }
+
     pub fn greeting(&self, language: Language) -> String {
         va_clinic::greeting(language, &self.config)
     }
@@ -143,6 +160,7 @@ impl DialogEngine {
             session.language = language;
             let audio = self.synthesize(&reply, language);
             return Ok(DialogTurn {
+                caller_text: transcript.to_string(),
                 reply_text: reply,
                 audio_frames: audio,
                 epoch: session.epoch,
@@ -212,6 +230,7 @@ impl DialogEngine {
 
         let audio = self.synthesize(&text, language);
         Ok(DialogTurn {
+            caller_text: transcript.to_string(),
             reply_text: text,
             audio_frames: audio,
             epoch: session.epoch,
@@ -236,6 +255,7 @@ impl DialogEngine {
                 "Sorry, I could not hear that clearly. Could you please repeat?".to_string();
             let audio = self.synthesize(&reply, session.language);
             return Ok(DialogTurn {
+                caller_text: transcript.text.clone(),
                 reply_text: reply,
                 audio_frames: audio,
                 epoch: session.epoch,

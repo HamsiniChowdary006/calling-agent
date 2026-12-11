@@ -345,7 +345,7 @@ impl BookingRequest {
 
 /// In-memory schedule for the demo and tests. PR5 replaces the storage
 /// with Postgres behind the same operations.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Schedule {
     bookings: HashMap<String, Booking>,
     seq: u64,
@@ -433,6 +433,28 @@ impl Schedule {
             .ok_or(ClinicError::NotFoundOrIdentity)?;
         b.confirmed = true;
         Ok(b.clone())
+    }
+
+    /// All bookings (for persistence layers).
+    pub fn bookings(&self) -> Vec<Booking> {
+        let mut all: Vec<Booking> = self.bookings.values().cloned().collect();
+        all.sort_by(|a, b| a.reference.cmp(&b.reference));
+        all
+    }
+
+    /// Restore bookings loaded from storage; sequence continues after
+    /// the highest restored reference.
+    pub fn restore(&mut self, bookings: Vec<Booking>) {
+        for b in bookings {
+            if let Some(n) = b
+                .reference
+                .strip_prefix("APT-")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                self.seq = self.seq.max(n);
+            }
+            self.bookings.insert(b.reference.clone(), b);
+        }
     }
 
     pub fn lookup(&self, reference: &str, phone_last4: &str) -> Result<&Booking, ClinicError> {

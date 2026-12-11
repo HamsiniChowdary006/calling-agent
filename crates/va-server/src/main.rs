@@ -39,6 +39,9 @@ struct AppState {
     config: AppConfig,
     guard: Arc<Mutex<BudgetGuard>>,
     cdrs: Arc<Mutex<CdrStore>>,
+    store: Arc<Mutex<Box<dyn va_store::Store>>>,
+    schedule: Arc<Mutex<va_clinic::Schedule>>,
+    admin_token: Option<String>,
     public_base_url: String,
 }
 
@@ -66,6 +69,95 @@ async fn list_calls(State(state): State<AppState>) -> Json<serde_json::Value> {
         "calls": store.list(),
         "total_estimated_cost_paise": store.total_estimated_cost_paise(),
     }))
+}
+
+// ------------------------------------------------------------- admin API
+// Token-gated (ADMIN_TOKEN). When no token is configured the admin
+// API is disabled (503) rather than open — nothing is assumed.
+
+fn admin_authorized(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let Some(expected) = &state.admin_token else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "admin API not configured").into_response());
+    };
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if va_telephony::constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
+        Ok(())
+    } else {
+        Err((StatusCode::UNAUTHORIZED, "bad admin token").into_response())
+    }
+}
+
+async fn admin_calls(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = admin_authorized(&state, &headers) {
+        return r;
+    }
+    let store = state.store.lock().expect("store lock");
+    match store.list_calls() {
+        Ok(calls) => Json(serde_json::json!({ "calls": calls })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn admin_call(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(call_id): axum::extract::Path<String>,
+) -> Response {
+    if let Err(r) = admin_authorized(&state, &headers) {
+        return r;
+    }
+    let store = state.store.lock().expect("store lock");
+    match store.get_call(&call_id) {
+        Ok(Some(call)) => Json(serde_json::json!(call)).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "call not found").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn admin_bookings(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = admin_authorized(&state, &headers) {
+        return r;
+    }
+    let store = state.store.lock().expect("store lock");
+    match store.load_bookings() {
+        Ok(bookings) => Json(serde_json::json!({ "bookings": bookings })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn admin_audit(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = admin_authorized(&state, &headers) {
+        return r;
+    }
+    let store = state.store.lock().expect("store lock");
+    match store.audit_log() {
+        Ok(entries) => Json(serde_json::json!({ "audit": entries })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn admin_retention_sweep(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if let Err(r) = admin_authorized(&state, &headers) {
+        return r;
+    }
+    let days = body["retention_days"].as_u64().unwrap_or(90);
+    let cutoff = now_unix().saturating_sub(days * 86_400);
+    let mut store = state.store.lock().expect("store lock");
+    match store.retention_sweep(cutoff) {
+        Ok(deleted) => {
+            Json(serde_json::json!({ "deleted_calls": deleted, "retention_days": days }))
+                .into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 /// Plivo Answer URL. Signature V3 is enforced whenever a token is
@@ -138,6 +230,9 @@ struct CallRuntime {
     vad: va_audio::EnergyVad,
     utterance: Vec<i16>,
     speaking: bool,
+    transcript: Vec<va_store::TranscriptTurn>,
+    shared_schedule: Arc<Mutex<va_clinic::Schedule>>,
+    store: Arc<Mutex<Box<dyn va_store::Store>>>,
 }
 
 impl CallRuntime {
@@ -164,13 +259,17 @@ impl CallRuntime {
             Some(url) => Box::new(va_dialog::SidecarStt::new(url)),
             None => Box::new(va_dialog::FakeStt::new(vec![])),
         };
+        let schedule_snapshot = state.schedule.lock().map(|s| s.clone()).unwrap_or_default();
         Self {
             session: CallSession::new(call_id, Language::EnIn),
-            engine: va_dialog::DialogEngine::new(config, llm, tts),
+            engine: va_dialog::DialogEngine::with_schedule(config, llm, tts, schedule_snapshot),
             stt,
             vad: va_audio::EnergyVad::telephony_default(),
             utterance: Vec::new(),
             speaking: false,
+            transcript: Vec::new(),
+            shared_schedule: state.schedule.clone(),
+            store: state.store.clone(),
         }
     }
 
@@ -217,6 +316,43 @@ impl CallRuntime {
                     self.engine
                         .handle_audio(&mut self.session, self.stt.as_ref(), &utterance)
                 {
+                    self.transcript.push(va_store::TranscriptTurn {
+                        role: "caller".into(),
+                        text: turn.caller_text.clone(),
+                        language: turn.language.bcp47().into(),
+                    });
+                    self.transcript.push(va_store::TranscriptTurn {
+                        role: "bot".into(),
+                        text: turn.reply_text.clone(),
+                        language: turn.language.bcp47().into(),
+                    });
+                    // Persist bookings after every turn so a crash
+                    // mid-call cannot lose a confirmed booking.
+                    let bookings = self.engine.bookings();
+                    if let Ok(mut shared) = self.shared_schedule.lock() {
+                        let mut s = va_clinic::Schedule::new();
+                        s.restore(bookings.clone());
+                        *shared = s;
+                    }
+                    if let Ok(mut store) = self.store.lock() {
+                        let _ = store.save_bookings(&bookings);
+                        if let va_dialog::TurnOutcome::Booked { reference } = &turn.outcome {
+                            let _ = store.audit(va_store::AuditEntry {
+                                at_unix: now_unix(),
+                                event: "booking_confirmed".into(),
+                                call_id: self.session.call_id.clone(),
+                                detail: reference.clone(),
+                            });
+                        }
+                        if turn.guardrail_applied {
+                            let _ = store.audit(va_store::AuditEntry {
+                                at_unix: now_unix(),
+                                event: "guardrail_triggered".into(),
+                                call_id: self.session.call_id.clone(),
+                                detail: "LLM text replaced by safe script".into(),
+                            });
+                        }
+                    }
                     if let va_dialog::TurnOutcome::Booked { reference } = &turn.outcome {
                         if let Some(r) = record.as_mut() {
                             r.booking_reference = Some(reference.clone());
@@ -283,7 +419,11 @@ async fn plivo_session(socket: WebSocket, state: AppState) {
             Err(_) => break,
         }
     }
-    finish_record(&state, record);
+    finish_record(
+        &state,
+        record,
+        runtime.map(|rt| rt.transcript).unwrap_or_default(),
+    );
 }
 
 async fn exotel_ws(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
@@ -329,13 +469,35 @@ async fn exotel_session(socket: WebSocket, state: AppState) {
             Err(_) => break,
         }
     }
-    finish_record(&state, record);
+    finish_record(
+        &state,
+        record,
+        runtime.map(|rt| rt.transcript).unwrap_or_default(),
+    );
 }
 
-fn finish_record(state: &AppState, record: Option<CallRecord>) {
+fn finish_record(
+    state: &AppState,
+    record: Option<CallRecord>,
+    transcript: Vec<va_store::TranscriptTurn>,
+) {
     if let Some(mut r) = record {
         let turns = r.turns;
         r.finish(now_unix(), CallOutcome::Completed, (turns as u64) * 120);
+        if let Ok(mut store) = state.store.lock() {
+            let _ = store.save_call(va_store::StoredCall {
+                record: r.clone(),
+                transcript,
+                recording_consented: false,
+                has_recording: false,
+            });
+            let _ = store.audit(va_store::AuditEntry {
+                at_unix: now_unix(),
+                event: "call_ended".into(),
+                call_id: r.call_id.clone(),
+                detail: format!("turns={turns}"),
+            });
+        }
         if let Ok(mut store) = state.cdrs.lock() {
             store.insert(r);
         }
@@ -361,16 +523,37 @@ async fn main() {
         .unwrap_or(8080);
     let public_base_url =
         std::env::var("PUBLIC_BASE_URL").unwrap_or_else(|_| format!("http://127.0.0.1:{port}"));
+    // Storage: SQLite file when STORE_PATH is set, in-memory otherwise.
+    // Bookings are restored into the shared schedule at startup.
+    let mut store: Box<dyn va_store::Store> = match std::env::var("STORE_PATH") {
+        Ok(path) if !path.is_empty() => {
+            Box::new(va_store::SqliteStore::open(&path).expect("open sqlite store"))
+        }
+        _ => Box::new(va_store::MemoryStore::new()),
+    };
+    let mut schedule = va_clinic::Schedule::new();
+    if let Ok(bookings) = store.load_bookings() {
+        schedule.restore(bookings);
+    }
+    let _ = &mut store;
     let state = AppState {
         config,
         guard: Arc::new(Mutex::new(BudgetGuard::default())),
         cdrs: Arc::new(Mutex::new(CdrStore::new())),
+        store: Arc::new(Mutex::new(store)),
+        schedule: Arc::new(Mutex::new(schedule)),
+        admin_token: std::env::var("ADMIN_TOKEN").ok().filter(|v| !v.is_empty()),
         public_base_url,
     };
 
     let app = Router::new()
         .route("/health", get(health))
         .route("/calls", get(list_calls))
+        .route("/admin/calls", get(admin_calls))
+        .route("/admin/calls/{call_id}", get(admin_call))
+        .route("/admin/bookings", get(admin_bookings))
+        .route("/admin/audit", get(admin_audit))
+        .route("/admin/retention/sweep", post(admin_retention_sweep))
         .route("/webhooks/plivo/answer", post(plivo_answer))
         .route("/webhooks/exotel/bot", post(exotel_bot))
         .route("/ws/plivo", get(plivo_ws))
