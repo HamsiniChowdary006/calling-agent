@@ -32,15 +32,13 @@ Sequence:
 - `per_call_max_minutes` = 5
 - Provider consoles: set usage alerts at 50%/80% as a second line.
 
-## Golden-call script (per language, minimum)
+## Golden-call script
 
-1. Greeting + language auto-detect (caller speaks Telugu → agent replies in Telugu)
-2. Book an appointment (name, date, time slot-filling, confirmation readback)
-3. Check status with a reference ID (digit handling, redaction in transcript)
-4. Barge-in mid-sentence (bot stops <100ms, resumes correctly)
-5. Silence / "hello?" recovery, wrong-language switch mid-call
-6. "Connect me to a human" → transfer path
-7. Code-mixed Hinglish/Tanglish utterance
+The clinic script lives in `eval/golden_calls/clinic.md` (10 scenarios:
+booking, reschedule/cancel with identity checks, enquiries, medical-
+advice refusal, report non-interpretation, emergency override,
+barge-in, silence/language-switch). Run each in English, Hindi and
+Telugu at minimum; emergency scenarios also in code-mixed speech.
 
 ## Demo report (produced at pause)
 

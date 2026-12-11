@@ -1,0 +1,25 @@
+{
+  "clinic_name": "Demo Care Clinic",
+  "address": "12 Demo Road, Hyderabad",
+  "timings": "Monday to Saturday, 9 AM to 8 PM. Sunday closed.",
+  "departments": ["General Medicine", "Pediatrics", "Orthopedics", "Gynecology"],
+  "doctors": [
+    {
+      "id": "dr-rao",
+      "name": "Dr. Rao",
+      "department": "General Medicine",
+      "daily_slots": ["10:00", "10:30", "11:00", "17:00"],
+      "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    },
+    {
+      "id": "dr-iyer",
+      "name": "Dr. Iyer",
+      "department": "Pediatrics",
+      "daily_slots": ["10:00", "11:30", "16:00"],
+      "days": ["Mon", "Wed", "Fri"]
+    }
+  ],
+  "handoff_number": "+91-90000-00000",
+  "fees_policy": "Consultation fees are confirmed at the clinic reception. I can book your visit and the team will share the exact fee.",
+  "is_demo": true
+}

@@ -684,6 +684,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "va-clinic"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "va-core",
+]
+
+[[package]]
 name = "va-core"
 version = "0.1.0"
 dependencies = [
