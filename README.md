@@ -1,8 +1,56 @@
-# Calling Agent
+# Inbound Voice Agent (Rust)
 
-Inbound calling automation agent for clinics, built in Rust:
-appointments and enquiries in English and regional Indian languages.
+A production-grade **inbound** calling automation agent for India: a caller
+dials a DID number, hears an AI assistant in their own language, and gets
+their task done (FAQ, booking, status, complaint, human handoff) — with
+barge-in, code-mixed speech handling, and full call records.
 
-This repository is bootstrapped security-first: see `SECURITY.md`.
-No secrets are ever committed; `.env` is gitignored and CI scans
-every change for credentials. Application code lands in reviewed PRs.
+Built in Rust for low, flat latency under concurrency. Trained/evaluated
+with public Indian-language speech datasets (see `docs/DATASETS.md`).
+
+## Status
+
+PR 1 (foundation) is implemented locally: core call state machine,
+barge-in epochs, 11-language model, generic intents/slots, PII helpers,
+a zero-default spend guard (`BudgetGuard`), and a health-check server.
+**Budget constraint: ₹0 to build and demo** — see `docs/ZERO_BUDGET.md`. See `docs/SLICES.md` for the full PR sequence
+to an end product.
+
+## Quick start
+
+```sh
+cargo test --workspace
+cargo run -p va-server        # GET http://localhost:8080/health
+```
+
+No API keys are needed for PR 1. Keys needed for later slices are listed
+in `docs/API_KEYS_NEEDED.md` — never commit them; use `.env` (see
+`.env.example`) or your secret manager.
+
+## Architecture (summary)
+
+```
+Caller -> Indian DID (Plivo/Exotel) -> WebSocket media stream (8kHz)
+       -> va-audio (resample, Silero VAD, turn detection)
+       -> STT (Sarvam Saaras / local Indic model) -> language detect
+       -> Dialog + LLM (tools) -> clause segmenter
+       -> TTS (Sarvam Bulbul / local) -> 20ms frames -> caller
+       -> Postgres (calls/transcripts) + S3 (consented recordings)
+```
+
+Full design: `docs/ARCHITECTURE.md`. Latency budget: first bot audio
+< 1.2s after caller stops speaking; barge-in clear < 100ms.
+
+## Languages (Phase 1)
+
+English (Indian), Hindi, Telugu, Tamil, Kannada, Malayalam, Marathi,
+Bengali, Gujarati, Punjabi, Odia. STT auto-detect covers a wider set;
+unsupported detections fall back safely and offer a language choice.
+
+## Compliance invariants
+
+- Inbound only in Phase 1 (no outbound telemarketing series needed).
+- AI identity disclosed in the greeting, in the caller's language.
+- Recording off by default; only with the deployment's consent flow.
+- Phone numbers masked in logs; long digit runs redacted in transcripts.
+- Indian call media stays anchored in India (provider region pinning).
