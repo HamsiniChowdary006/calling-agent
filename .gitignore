@@ -35,3 +35,9 @@ target/
 .vscode/
 *.log
 tmp/
+
+# Python
+__pycache__/
+*.pyc
+training/data/
+training/out/

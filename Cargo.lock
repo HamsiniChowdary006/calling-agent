@@ -1595,6 +1595,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "va-eval"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "va-clinic",
+ "va-core",
+ "va-dialog",
+]
+
+[[package]]
 name = "va-server"
 version = "0.1.0"
 dependencies = [

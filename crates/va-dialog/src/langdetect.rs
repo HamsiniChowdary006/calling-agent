@@ -46,6 +46,36 @@ fn keyword_score(lower: &str, words: &[&str]) -> usize {
     words.iter().filter(|w| lower.contains(*w)).count()
 }
 
+/// Detection with evidence: `None` when the text carries no script
+/// or keyword signal (e.g. a bare "yes"), so callers can keep the
+/// session language instead of flipping to English.
+pub fn detect_with_evidence(text: &str) -> Option<Language> {
+    let lang = detect(text);
+    if lang == Language::EnIn {
+        // English only counts as evidence with actual English words.
+        let lower = text.to_lowercase();
+        let english_words = [
+            "book",
+            "appointment",
+            "please",
+            "want",
+            "cancel",
+            "what",
+            "doctor",
+            "tomorrow",
+            "name",
+            "phone",
+        ];
+        if english_words.iter().any(|w| lower.contains(w)) {
+            Some(lang)
+        } else {
+            None
+        }
+    } else {
+        Some(lang)
+    }
+}
+
 pub fn detect(text: &str) -> Language {
     // Script evidence wins: count Indic-script characters.
     let mut counts: Vec<(Language, usize)> = Vec::new();
