@@ -397,6 +397,16 @@ pub struct SarvamStt {
     client: reqwest::blocking::Client,
 }
 
+impl SarvamStt {
+    pub fn new(api_key: String, guard: BudgetGuard) -> Self {
+        Self {
+            api_key,
+            guard,
+            client: reqwest::blocking::Client::new(),
+        }
+    }
+}
+
 /// Minimal 16-bit PCM WAV encoder (Sarvam STT takes file uploads).
 fn wav_bytes(pcm16: &[i16], sample_rate: u32) -> Vec<u8> {
     let data_len = (pcm16.len() * 2) as u32;
@@ -465,6 +475,16 @@ pub struct SarvamTts {
     pub api_key: String,
     pub guard: BudgetGuard,
     client: reqwest::blocking::Client,
+}
+
+impl SarvamTts {
+    pub fn new(api_key: String, guard: BudgetGuard) -> Self {
+        Self {
+            api_key,
+            guard,
+            client: reqwest::blocking::Client::new(),
+        }
+    }
 }
 
 impl TtsProvider for SarvamTts {

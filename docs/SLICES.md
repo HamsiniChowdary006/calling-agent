@@ -54,3 +54,5 @@
 
 Merging stays with the repo owner; each PR is opened with CI status and
 test counts for review, same workflow as the email-blasting project.
+
+- PR10 Trial readiness: BudgetGuard env caps + spend recording, Sarvam runtime selection, TRIAL_DEMO checklist + rehearsal evidence.

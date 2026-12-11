@@ -238,7 +238,13 @@ struct CallRuntime {
 impl CallRuntime {
     fn new(call_id: &str, state: &AppState) -> Self {
         let config = va_clinic::ClinicConfig::demo();
-        let sidecar = std::env::var("SIDECAR_URL").ok();
+        let sidecar = std::env::var("SIDECAR_URL").ok().filter(|v| !v.is_empty());
+        let sarvam_key = state
+            .config
+            .sarvam_api_key
+            .as_ref()
+            .map(|k| k.expose().to_string());
+        let speech = select_speech(sidecar.is_some(), sarvam_key.is_some());
         let llm: Box<dyn va_dialog::LlmProvider> = match std::env::var("LLM_BASE_URL") {
             Ok(base) => Box::new(va_dialog::HttpLlm::new(
                 &base,
@@ -251,13 +257,32 @@ impl CallRuntime {
             )),
             Err(_) => Box::new(va_dialog::FakeLlm::for_config(&config)),
         };
-        let tts: Box<dyn va_dialog::TtsProvider> = match &sidecar {
-            Some(url) => Box::new(va_dialog::SidecarTts::new(url)),
-            None => Box::new(va_dialog::FakeTts),
-        };
-        let stt: Box<dyn va_dialog::SttProvider> = match &sidecar {
-            Some(url) => Box::new(va_dialog::SidecarStt::new(url)),
-            None => Box::new(va_dialog::FakeStt::new(vec![])),
+        let guard_snapshot = state.guard.lock().map(|g| g.clone()).unwrap_or_default();
+        let (tts, stt): (
+            Box<dyn va_dialog::TtsProvider>,
+            Box<dyn va_dialog::SttProvider>,
+        ) = match speech {
+            SpeechChoice::Sidecar => {
+                let url = sidecar.as_deref().unwrap_or_default();
+                (
+                    Box::new(va_dialog::SidecarTts::new(url)),
+                    Box::new(va_dialog::SidecarStt::new(url)),
+                )
+            }
+            SpeechChoice::Sarvam => {
+                let key = sarvam_key.clone().unwrap_or_default();
+                (
+                    Box::new(va_dialog::SarvamTts::new(
+                        key.clone(),
+                        guard_snapshot.clone(),
+                    )),
+                    Box::new(va_dialog::SarvamStt::new(key, guard_snapshot)),
+                )
+            }
+            SpeechChoice::Fake => (
+                Box::new(va_dialog::FakeTts),
+                Box::new(va_dialog::FakeStt::new(vec![])),
+            ),
         };
         Self {
             session: CallSession::new(call_id, Language::EnIn),
@@ -489,6 +514,9 @@ fn finish_record(
     if let Some(mut r) = record {
         let turns = r.turns;
         r.finish(now_unix(), CallOutcome::Completed, (turns as u64) * 120);
+        if let Ok(mut guard) = state.guard.lock() {
+            guard.record(r.estimated_cost_paise);
+        }
         if let Ok(mut store) = state.store.lock() {
             let _ = store.save_call(va_store::StoredCall {
                 record: r.clone(),
@@ -737,6 +765,26 @@ async fn security_headers(
     response
 }
 
+/// Speech provider selection (trial wiring). Local sidecar wins when
+/// configured (₹0); Sarvam is used when its key is present (each
+/// request still passes the BudgetGuard); otherwise rehearsal fakes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpeechChoice {
+    Sidecar,
+    Sarvam,
+    Fake,
+}
+
+fn select_speech(sidecar_configured: bool, sarvam_configured: bool) -> SpeechChoice {
+    if sidecar_configured {
+        SpeechChoice::Sidecar
+    } else if sarvam_configured {
+        SpeechChoice::Sarvam
+    } else {
+        SpeechChoice::Fake
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -771,7 +819,7 @@ async fn main() {
     let _ = &mut store;
     let state = AppState {
         config,
-        guard: Arc::new(Mutex::new(BudgetGuard::default())),
+        guard: Arc::new(Mutex::new(BudgetGuard::from_env())),
         cdrs: Arc::new(Mutex::new(CdrStore::new())),
         store: Arc::new(Mutex::new(store)),
         schedule: Arc::new(Mutex::new(schedule)),
@@ -806,4 +854,17 @@ async fn main() {
     tracing::info!("listening on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
     axum::serve(listener, app).await.expect("serve");
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn speech_selection_precedence() {
+        assert_eq!(select_speech(true, true), SpeechChoice::Sidecar);
+        assert_eq!(select_speech(true, false), SpeechChoice::Sidecar);
+        assert_eq!(select_speech(false, true), SpeechChoice::Sarvam);
+        assert_eq!(select_speech(false, false), SpeechChoice::Fake);
+    }
 }
