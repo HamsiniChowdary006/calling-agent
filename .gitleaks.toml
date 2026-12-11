@@ -1,0 +1,14 @@
+title = "calling-agent gitleaks config"
+
+[allowlist]
+description = "Placeholders and test fixtures only"
+paths = [
+  '''\.env\.example$''',
+]
+regexes = [
+  '''your-[a-z-]+-here''',
+  '''a-very-long-real-looking-token''',
+  '''sarvam-long-enough-key-value''',
+  '''MA1234567890ABCDEF''',
+  '''super-secret-value-123456''',
+]
