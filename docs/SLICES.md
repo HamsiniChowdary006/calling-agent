@@ -21,7 +21,7 @@
   webhook/WS routes with a live-verified Plivo stream test. Owner
   decision: real-phone demo on trial credits only, then pause —
   trials start last, per TRIAL_DEMO.md.
-- **PR5 speech + dialog** (this PR): `va-dialog` — provider traits
+- **PR5 speech + dialog** (merged/open): `va-dialog` — provider traits
   (STT/TTS/LLM) with deterministic fakes for CI, local sidecar
   clients (IndicConformer/Parler served on localhost, PR7), Sarvam
   adapters behind `BudgetGuard` (STT per documented multipart API),
@@ -33,8 +33,12 @@
   provider selection — nothing is assumed configured. Golden
   booking/cancel/emergency flows pass through the fake-PSTN driver
   against the real engine.
-- **PR6 storage + compliance**: Postgres/Redis/S3, transcripts, consented
-  recording, retention, PII redaction, admin API, audit log.
+- **PR6 storage + compliance** (this PR): `va-store` trait with
+  in-memory + SQLite implementations (the seam for Postgres later;
+  no Postgres claimed yet), transcripts redacted before persistence,
+  recording consent gate, retention sweep, append-only audit log,
+  bookings persisted per turn and restored at startup, token-gated
+  admin API (disabled when no token configured).
 - **PR7 training + eval**: dataset manifest/download, WER harness,
   fine-tune + ONNX export, golden-call suite per language. Needs: HF token.
 - **PR8 admin UI + simulator**: dashboard (calls, transcripts, quality),

@@ -114,8 +114,12 @@ pub struct ToolExecutor {
 
 impl ToolExecutor {
     pub fn new() -> Self {
+        Self::with_schedule(Schedule::new())
+    }
+
+    pub fn with_schedule(schedule: Schedule) -> Self {
         Self {
-            schedule: Schedule::new(),
+            schedule,
             pending_reference: None,
             pending_phone_last4: None,
             readback_done: false,
