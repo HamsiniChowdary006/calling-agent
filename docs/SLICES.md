@@ -12,7 +12,7 @@
   safety floor (emergency 112/108 override, clinical questions always
   escalate, no symptom data stored), fictional demo clinic config,
   golden-call script in eval/golden_calls/clinic.md.
-- **PR4 telephony** (this PR): `va-telephony` — Plivo Audio Streaming
+- **PR4 telephony** (merged): `va-telephony` — Plivo Audio Streaming
   adapter (Answer XML, WS events, V3 HMAC signature) + Exotel
   Voicebot/AgentStream adapter (PCM16, Basic auth), normalized call
   events/commands, CDRs with masked numbers and cost estimates,
@@ -21,11 +21,18 @@
   webhook/WS routes with a live-verified Plivo stream test. Owner
   decision: real-phone demo on trial credits only, then pause —
   trials start last, per TRIAL_DEMO.md.
-- **PR5 speech + dialog**: local-first speech (IndicConformer/IndicWhisper
-  STT, Indic Parler-TTS/Piper TTS, local/Gemini-free LLM) with Sarvam as an
-  optional paid adapter behind `BudgetGuard`; LLM tool calling wired to
-  the clinic tools, language detect + code-mix handling.
-  Needs at ₹0: nothing paid (HF account for gated model downloads).
+- **PR5 speech + dialog** (this PR): `va-dialog` — provider traits
+  (STT/TTS/LLM) with deterministic fakes for CI, local sidecar
+  clients (IndicConformer/Parler served on localhost, PR7), Sarvam
+  adapters behind `BudgetGuard` (STT per documented multipart API),
+  OpenAI-compatible LLM client; dialog engine with safety floor
+  before the LLM, config-driven clinic tools (readback enforced),
+  guardrails blocking medical advice and invented fees; spoken
+  digit/date/time normalization (en/hi/te/ta), script + code-mix
+  language detection. Server WS loops run the engine with env-based
+  provider selection — nothing is assumed configured. Golden
+  booking/cancel/emergency flows pass through the fake-PSTN driver
+  against the real engine.
 - **PR6 storage + compliance**: Postgres/Redis/S3, transcripts, consented
   recording, retention, PII redaction, admin API, audit log.
 - **PR7 training + eval**: dataset manifest/download, WER harness,

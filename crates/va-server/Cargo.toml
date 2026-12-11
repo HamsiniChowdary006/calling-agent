@@ -9,6 +9,8 @@ license.workspace = true
 va-core = { path = "../va-core" }
 va-audio = { path = "../va-audio" }
 va-telephony = { path = "../va-telephony" }
+va-dialog = { path = "../va-dialog" }
+va-clinic = { path = "../va-clinic" }
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true

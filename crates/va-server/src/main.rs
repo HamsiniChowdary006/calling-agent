@@ -11,8 +11,10 @@
 //! - `GET /ws/exotel` — Exotel AgentStream WebSocket (PCM16)
 //! - `GET /calls` — CDR list (masked numbers only)
 //!
-//! PR4 scope: transport + call lifecycle + CDR. Bot replies are
-//! placeholder tone frames; PR5 wires STT/LLM/TTS into the same loops.
+//! PR5: WS loops run the real dialog engine (safety floor, tools,
+//! guardrails) with provider selection by env — local sidecar /
+//! OpenAI-compatible LLM when configured, deterministic fakes in
+//! rehearsal mode. No provider is assumed present.
 //! Paid providers are admitted through the BudgetGuard — at the
 //! default zero budget, real carrier calls are refused politely and
 //! only the fake driver runs.
@@ -45,14 +47,6 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn tone_frames(frames: usize) -> Vec<CallCommand> {
-    (0..frames)
-        .map(|_| CallCommand::PlayAudio {
-            pcm16: vec![2000i16; va_audio::FRAME_SAMPLES_16K],
-        })
-        .collect()
 }
 
 async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -131,23 +125,135 @@ async fn exotel_bot(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
+/// Per-call runtime: session + dialog engine + VAD utterance buffer.
+/// Provider selection is explicit and honest: local sidecar when
+/// SIDECAR_URL is set, OpenAI-compatible LLM when LLM_BASE_URL is
+/// set, otherwise the deterministic fakes (rehearsal mode). Paid
+/// Sarvam adapters exist in va-dialog behind the BudgetGuard and are
+/// selected only when SARVAM_API_KEY is set AND the guard allows.
+struct CallRuntime {
+    session: CallSession,
+    engine: va_dialog::DialogEngine,
+    stt: Box<dyn va_dialog::SttProvider>,
+    vad: va_audio::EnergyVad,
+    utterance: Vec<i16>,
+    speaking: bool,
+}
+
+impl CallRuntime {
+    fn new(call_id: &str, state: &AppState) -> Self {
+        let config = va_clinic::ClinicConfig::demo();
+        let sidecar = std::env::var("SIDECAR_URL").ok();
+        let llm: Box<dyn va_dialog::LlmProvider> = match std::env::var("LLM_BASE_URL") {
+            Ok(base) => Box::new(va_dialog::HttpLlm::new(
+                &base,
+                &std::env::var("LLM_MODEL").unwrap_or_else(|_| "llama3.1".into()),
+                state
+                    .config
+                    .llm_api_key
+                    .as_ref()
+                    .map(|k| k.expose().to_string()),
+            )),
+            Err(_) => Box::new(va_dialog::FakeLlm::for_config(&config)),
+        };
+        let tts: Box<dyn va_dialog::TtsProvider> = match &sidecar {
+            Some(url) => Box::new(va_dialog::SidecarTts::new(url)),
+            None => Box::new(va_dialog::FakeTts),
+        };
+        let stt: Box<dyn va_dialog::SttProvider> = match &sidecar {
+            Some(url) => Box::new(va_dialog::SidecarStt::new(url)),
+            None => Box::new(va_dialog::FakeStt::new(vec![])),
+        };
+        Self {
+            session: CallSession::new(call_id, Language::EnIn),
+            engine: va_dialog::DialogEngine::new(config, llm, tts),
+            stt,
+            vad: va_audio::EnergyVad::telephony_default(),
+            utterance: Vec::new(),
+            speaking: false,
+        }
+    }
+
+    fn greeting_commands(&mut self) -> Vec<CallCommand> {
+        let _ = self.session.answer();
+        let _ = self.session.start_speaking();
+        let greeting = self.engine.greeting(self.session.language);
+        let frames = va_dialog::TtsProvider::synthesize(
+            &va_dialog::FakeTts,
+            &greeting,
+            self.session.language,
+        )
+        .unwrap_or_default();
+        self.speaking = true;
+        let _ = self.session.greeting_done();
+        self.speaking = false;
+        frames
+            .into_iter()
+            .map(|pcm16| CallCommand::PlayAudio { pcm16 })
+            .collect()
+    }
+
+    /// Feed one caller media frame; returns commands to send.
+    fn on_media(&mut self, pcm16: &[i16], record: &mut Option<CallRecord>) -> Vec<CallCommand> {
+        use va_audio::{Vad, VadEvent};
+        let mut commands = Vec::new();
+        match self.vad.process_frame(pcm16) {
+            Some(VadEvent::SpeechStart) => {
+                if self.speaking {
+                    let _ = self.session.barge_in();
+                    commands.push(CallCommand::ClearAudio);
+                    self.speaking = false;
+                }
+                self.utterance.clear();
+                self.utterance.extend_from_slice(pcm16);
+            }
+            Some(VadEvent::SpeechEnd) => {
+                let utterance = std::mem::take(&mut self.utterance);
+                let _ = self.session.caller_finished_speaking();
+                if let Some(r) = record.as_mut() {
+                    r.turns += 1;
+                }
+                if let Ok(turn) =
+                    self.engine
+                        .handle_audio(&mut self.session, self.stt.as_ref(), &utterance)
+                {
+                    if let va_dialog::TurnOutcome::Booked { reference } = &turn.outcome {
+                        if let Some(r) = record.as_mut() {
+                            r.booking_reference = Some(reference.clone());
+                        }
+                    }
+                    let _ = self.session.start_speaking();
+                    self.speaking = true;
+                    for frame in turn.audio_frames {
+                        commands.push(CallCommand::PlayAudio { pcm16: frame });
+                    }
+                    let _ = self.session.greeting_done();
+                    self.speaking = false;
+                }
+            }
+            None => {
+                if self.vad.in_speech() {
+                    self.utterance.extend_from_slice(pcm16);
+                }
+            }
+        }
+        commands
+    }
+}
+
 async fn plivo_ws(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| plivo_session(socket, state))
 }
 
 async fn plivo_session(socket: WebSocket, state: AppState) {
     let (mut sink, mut stream) = socket.split();
-    let mut session: Option<CallSession> = None;
+    let mut runtime: Option<CallRuntime> = None;
     let mut record: Option<CallRecord> = None;
-    let mut vad = va_audio::EnergyVad::telephony_default();
 
     while let Some(Ok(Message::Text(text))) = stream.next().await {
         match plivo::parse_event(&text) {
             Ok(CallEvent::Started { call_id, from, to }) => {
-                let mut s = CallSession::new(call_id.clone(), Language::EnIn);
-                let _ = s.answer();
-                let _ = s.start_speaking();
-                session = Some(s);
+                let mut rt = CallRuntime::new(&call_id, &state);
                 record = Some(CallRecord::new(
                     &call_id,
                     Provider::Plivo,
@@ -155,49 +261,29 @@ async fn plivo_session(socket: WebSocket, state: AppState) {
                     &to,
                     now_unix(),
                 ));
-                for cmd in tone_frames(40) {
+                for cmd in rt.greeting_commands() {
                     let _ = sink
                         .send(Message::Text(plivo::encode_command(&cmd).into()))
                         .await;
                 }
-                if let Some(s) = session.as_mut() {
-                    let _ = s.greeting_done();
-                }
+                runtime = Some(rt);
             }
             Ok(CallEvent::Media { pcm16 }) => {
-                if va_audio::Vad::process_frame(&mut vad, &pcm16)
-                    == Some(va_audio::VadEvent::SpeechEnd)
-                {
-                    if let Some(s) = session.as_mut() {
-                        let _ = s.caller_finished_speaking();
-                        let _ = s.start_speaking();
-                    }
-                    if let Some(r) = record.as_mut() {
-                        r.turns += 1;
-                    }
-                    for cmd in tone_frames(25) {
+                if let Some(rt) = runtime.as_mut() {
+                    for cmd in rt.on_media(&pcm16, &mut record) {
                         let _ = sink
                             .send(Message::Text(plivo::encode_command(&cmd).into()))
                             .await;
-                    }
-                    if let Some(s) = session.as_mut() {
-                        let _ = s.greeting_done();
                     }
                 }
             }
             Ok(CallEvent::Dtmf(_)) => {}
             Ok(CallEvent::PlaybackDone { .. }) | Ok(CallEvent::Cleared) => {}
             Ok(CallEvent::Stopped { .. }) => break,
-            Err(_) => break, // malformed stream: hang up
+            Err(_) => break,
         }
     }
-    if let Some(mut r) = record.take() {
-        let turns = r.turns;
-        r.finish(now_unix(), CallOutcome::Completed, (turns as u64) * 120);
-        if let Ok(mut store) = state.cdrs.lock() {
-            store.insert(r);
-        }
-    }
+    finish_record(&state, record);
 }
 
 async fn exotel_ws(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
@@ -206,14 +292,15 @@ async fn exotel_ws(State(state): State<AppState>, ws: WebSocketUpgrade) -> Respo
 
 async fn exotel_session(socket: WebSocket, state: AppState) {
     let (mut sink, mut stream) = socket.split();
+    let mut runtime: Option<CallRuntime> = None;
     let mut record: Option<CallRecord> = None;
     let mut stream_sid = String::new();
-    let mut vad = va_audio::EnergyVad::telephony_default();
 
     while let Some(Ok(Message::Text(text))) = stream.next().await {
         match exotel::parse_event(&text, 8000) {
             Ok(Some(CallEvent::Started { call_id, from, to })) => {
                 stream_sid = call_id.clone();
+                let mut rt = CallRuntime::new(&call_id, &state);
                 record = Some(CallRecord::new(
                     &call_id,
                     Provider::Exotel,
@@ -221,20 +308,16 @@ async fn exotel_session(socket: WebSocket, state: AppState) {
                     &to,
                     now_unix(),
                 ));
-                for cmd in tone_frames(40) {
+                for cmd in rt.greeting_commands() {
                     if let Ok(wire) = exotel::encode_command(&cmd, &stream_sid) {
                         let _ = sink.send(Message::Text(wire.into())).await;
                     }
                 }
+                runtime = Some(rt);
             }
             Ok(Some(CallEvent::Media { pcm16 })) => {
-                if va_audio::Vad::process_frame(&mut vad, &pcm16)
-                    == Some(va_audio::VadEvent::SpeechEnd)
-                {
-                    if let Some(r) = record.as_mut() {
-                        r.turns += 1;
-                    }
-                    for cmd in tone_frames(25) {
+                if let Some(rt) = runtime.as_mut() {
+                    for cmd in rt.on_media(&pcm16, &mut record) {
                         if let Ok(wire) = exotel::encode_command(&cmd, &stream_sid) {
                             let _ = sink.send(Message::Text(wire.into())).await;
                         }
@@ -246,7 +329,11 @@ async fn exotel_session(socket: WebSocket, state: AppState) {
             Err(_) => break,
         }
     }
-    if let Some(mut r) = record.take() {
+    finish_record(&state, record);
+}
+
+fn finish_record(state: &AppState, record: Option<CallRecord>) {
+    if let Some(mut r) = record {
         let turns = r.turns;
         r.finish(now_unix(), CallOutcome::Completed, (turns as u64) * 120);
         if let Ok(mut store) = state.cdrs.lock() {
