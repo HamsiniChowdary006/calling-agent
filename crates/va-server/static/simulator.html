@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling Agent — Call Simulator</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1a1d21; }
+  header { background: #123524; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; }
+  nav a { color: #bfe3cf; margin-left: 16px; text-decoration: none; }
+  main { padding: 24px; max-width: 800px; margin: 0 auto; }
+  section { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  #log { min-height: 240px; }
+  .turn { margin: 8px 0; padding: 8px 12px; border-radius: 8px; max-width: 85%; }
+  .bot { background: #e8f3ec; }
+  .caller { background: #eef2ff; margin-left: auto; text-align: right; }
+  .meta { font-size: 12px; color: #6b7280; }
+  input, select, button { font-size: 14px; padding: 8px 10px; border-radius: 6px; border: 1px solid #d1d5db; }
+  button { background: #123524; color: #fff; border: none; cursor: pointer; }
+  button.secondary { background: #e5e7eb; color: #1a1d21; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Call Simulator</h1>
+  <nav><a href="/">Dashboard</a><a href="/simulator">Call Simulator</a></nav>
+</header>
+<main>
+  <section>
+    <div class="row">
+      <select id="language">
+        <option value="en-IN">English</option>
+        <option value="hi-IN">Hindi</option>
+        <option value="te-IN">Telugu</option>
+        <option value="ta-IN">Tamil</option>
+        <option value="kn-IN">Kannada</option>
+        <option value="ml-IN">Malayalam</option>
+        <option value="mr-IN">Marathi</option>
+        <option value="bn-IN">Bengali</option>
+        <option value="gu-IN">Gujarati</option>
+        <option value="pa-IN">Punjabi</option>
+        <option value="od-IN">Odia</option>
+      </select>
+      <button id="start">Start call</button>
+      <button id="mic" class="secondary" disabled>🎙 Talk</button>
+      <button id="stop" class="secondary" disabled>End call</button>
+    </div>
+    <p class="meta">Typed turns always work. Microphone turns need speech models configured on the server (sidecar); without them the agent asks you to repeat — it never invents a transcript.</p>
+    <div id="log"></div>
+    <div class="row">
+      <input id="text" placeholder="Type what the caller says…" size="48" disabled>
+      <button id="send" disabled>Send</button>
+    </div>
+    <p class="meta" id="outcome"></p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let ws = null, audioCtx = null, micStream = null, micNode = null, playQueue = [], playing = false;
+
+function addTurn(role, text) {
+  const div = document.createElement('div');
+  div.className = 'turn ' + role;
+  div.textContent = (role === 'bot' ? 'Agent: ' : 'Caller: ') + text;
+  $('log').appendChild(div);
+  div.scrollIntoView();
+}
+function b64ToPcm(b64) {
+  const bin = atob(b64); const buf = new Int16Array(bin.length / 2);
+  for (let i = 0; i < buf.length; i++) buf[i] = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+  return buf;
+}
+function pcmToB64(pcm) {
+  let bin = ''; const bytes = new Uint8Array(pcm.buffer);
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+async function playPcm(pcm) {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  const buffer = audioCtx.createBuffer(1, pcm.length, 16000);
+  const ch = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = audioCtx.createBufferSource(); src.buffer = buffer; src.connect(audioCtx.destination);
+  await new Promise(res => { src.onended = res; src.start(); });
+}
+async function drainQueue() {
+  if (playing) return; playing = true;
+  while (playQueue.length) await playPcm(playQueue.shift());
+  playing = false;
+}
+$('start').onclick = () => {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/simulator');
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'start', language: $('language').value }));
+    $('text').disabled = false; $('send').disabled = false; $('mic').disabled = false; $('stop').disabled = false; $('start').disabled = true;
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'bot_text') addTurn('bot', msg.text);
+    if (msg.type === 'bot_audio') { playQueue.push(b64ToPcm(msg.pcm16_b64)); drainQueue(); }
+    if (msg.type === 'outcome') $('outcome').textContent = 'Outcome: ' + msg.outcome + (msg.booking_reference ? ' · ' + msg.booking_reference : '');
+  };
+  ws.onclose = () => { $('text').disabled = true; $('send').disabled = true; $('mic').disabled = true; $('stop').disabled = true; $('start').disabled = false; };
+};
+function sendText() {
+  const text = $('text').value.trim(); if (!text || !ws) return;
+  addTurn('caller', text);
+  ws.send(JSON.stringify({ type: 'text', text }));
+  $('text').value = '';
+}
+$('send').onclick = sendText;
+$('text').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendText(); });
+$('stop').onclick = () => { if (ws) { ws.send(JSON.stringify({ type: 'stop' })); ws.close(); } stopMic(); };
+async function stopMic() {
+  if (micNode) { micNode.disconnect(); micNode = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  $('mic').textContent = '🎙 Talk';
+}
+$('mic').onclick = async () => {
+  if (micStream) { stopMic(); ws && ws.send(JSON.stringify({ type: 'audio_end' })); return; }
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  const src = audioCtx.createMediaStreamSource(micStream);
+  micNode = audioCtx.createScriptProcessor(1024, 1, 1);
+  micNode.onaudioprocess = (e) => {
+    const data = e.inputBuffer.getChannelData(0);
+    const pcm = new Int16Array(data.length);
+    for (let i = 0; i < data.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, data[i] * 32767));
+    ws && ws.send(JSON.stringify({ type: 'audio', pcm16_b64: pcmToB64(pcm) }));
+  };
+  src.connect(micNode); micNode.connect(audioCtx.destination);
+  $('mic').textContent = '⏹ Stop talking';
+};
+</script>
+</body>
+</html>

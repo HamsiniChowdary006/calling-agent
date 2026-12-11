@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling Agent — Admin</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1a1d21; }
+  header { background: #123524; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; }
+  nav a { color: #bfe3cf; margin-left: 16px; text-decoration: none; }
+  main { padding: 24px; max-width: 1100px; margin: 0 auto; }
+  section { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eceef1; }
+  .empty { color: #6b7280; font-size: 13px; }
+  input, button { font-size: 14px; padding: 8px 10px; border-radius: 6px; border: 1px solid #d1d5db; }
+  button { background: #123524; color: #fff; border: none; cursor: pointer; }
+  button.secondary { background: #e5e7eb; color: #1a1d21; }
+  #status { font-size: 13px; color: #6b7280; margin-top: 8px; }
+  pre { background: #f6f7f9; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 260px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Clinic Calling Agent — Admin</h1>
+  <nav><a href="/">Dashboard</a><a href="/simulator">Call Simulator</a></nav>
+</header>
+<main>
+  <section>
+    <h2>Admin access</h2>
+    <input id="token" type="password" placeholder="Admin token" size="32">
+    <button id="connect">Connect</button>
+    <button id="refresh" class="secondary">Refresh</button>
+    <div id="status">Enter the admin token to load data. Nothing is shown without it.</div>
+  </section>
+  <section>
+    <h2>Calls</h2>
+    <div id="calls"><p class="empty">Not loaded.</p></div>
+  </section>
+  <section>
+    <h2>Bookings</h2>
+    <div id="bookings"><p class="empty">Not loaded.</p></div>
+  </section>
+  <section>
+    <h2>Audit log</h2>
+    <div id="audit"><p class="empty">Not loaded.</p></div>
+  </section>
+  <section>
+    <h2>Retention</h2>
+    <label>Delete calls older than <input id="days" type="number" value="90" min="0" style="width:70px"> days</label>
+    <button id="sweep">Run retention sweep</button>
+    <div id="sweep-status"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function token() { return sessionStorage.getItem('admin_token') || ''; }
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  if (!res.ok) throw new Error(path + ' -> HTTP ' + res.status);
+  return res.json();
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function table(rows, cols) {
+  if (!rows.length) return '<p class="empty">No records.</p>';
+  return '<table><tr>' + cols.map(c => '<th>' + esc(c[0]) + '</th>').join('') + '</tr>' +
+    rows.map(r => '<tr>' + cols.map(c => '<td>' + esc(c[1](r)) + '</td>').join('') + '</tr>').join('') + '</table>';
+}
+async function refresh() {
+  try {
+    const calls = await api('/admin/calls');
+    $('calls').innerHTML = table(calls.calls, [
+      ['Call', c => c.record.call_id], ['Provider', c => c.record.provider],
+      ['From', c => c.record.from_masked], ['Turns', c => c.record.turns],
+      ['Outcome', c => JSON.stringify(c.record.outcome)], ['Booking', c => c.record.booking_reference || '—'],
+      ['Cost (paise)', c => c.record.estimated_cost_paise],
+    ]);
+    const bookings = await api('/admin/bookings');
+    $('bookings').innerHTML = table(bookings.bookings, [
+      ['Reference', b => b.reference], ['Patient', b => b.patient_name], ['Doctor', b => b.doctor_id],
+      ['Date', b => b.date], ['Slot', b => b.slot], ['Confirmed', b => b.confirmed],
+    ]);
+    const audit = await api('/admin/audit');
+    $('audit').innerHTML = table(audit.audit, [
+      ['Time', a => new Date(a.at_unix * 1000).toISOString()], ['Event', a => a.event],
+      ['Call', a => a.call_id], ['Detail', a => a.detail],
+    ]);
+    $('status').textContent = 'Loaded ' + calls.calls.length + ' calls, ' + bookings.bookings.length + ' bookings.';
+  } catch (e) {
+    $('status').textContent = 'Could not load: ' + e.message;
+  }
+}
+$('connect').onclick = () => { sessionStorage.setItem('admin_token', $('token').value); refresh(); };
+$('refresh').onclick = refresh;
+$('sweep').onclick = async () => {
+  try {
+    const r = await api('/admin/retention/sweep', { method: 'POST', body: JSON.stringify({ retention_days: Number($('days').value) }) });
+    $('sweep-status').textContent = 'Deleted ' + r.deleted_calls + ' calls older than ' + r.retention_days + ' days.';
+    refresh();
+  } catch (e) { $('sweep-status').textContent = 'Sweep failed: ' + e.message; }
+};
+if (token()) refresh();
+</script>
+</body>
+</html>

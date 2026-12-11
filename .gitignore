@@ -41,3 +41,6 @@ __pycache__/
 *.pyc
 training/data/
 training/out/
+
+# Driver screenshots (verification evidence, regenerated per run)
+tools/driver/screenshots/

@@ -1,0 +1,6 @@
+# Make GitHub's language stats reflect the real codebase.
+*.rs linguist-language=Rust
+*.py linguist-language=Python
+*.sh linguist-language=Shell
+*.html linguist-language=HTML
+Cargo.lock linguist-generated=true
