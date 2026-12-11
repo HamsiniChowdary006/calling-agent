@@ -19,3 +19,4 @@ axum.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 va-store = { path = "../va-store" }
+base64.workspace = true

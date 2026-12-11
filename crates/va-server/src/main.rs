@@ -504,6 +504,209 @@ fn finish_record(
     }
 }
 
+// ---------------------------------------------------------- simulator
+// Browser rehearsal endpoint. Typed turns run the dialog engine
+// directly; mic audio runs VAD + STT (sidecar when configured,
+// otherwise the agent honestly asks for a repeat). Same engine,
+// same guardrails, same persistence as carrier calls.
+
+async fn simulator_ws(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| simulator_session(socket, state))
+}
+
+fn sim_bot_messages(turn: &va_dialog::DialogTurn) -> Vec<String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    let mut out =
+        vec![serde_json::json!({"type": "bot_text", "text": turn.reply_text}).to_string()];
+    for frame in &turn.audio_frames {
+        let bytes: Vec<u8> = frame.iter().flat_map(|s| s.to_le_bytes()).collect();
+        out.push(
+            serde_json::json!({"type": "bot_audio", "pcm16_b64": B64.encode(bytes)}).to_string(),
+        );
+    }
+    let (outcome, reference) = match &turn.outcome {
+        va_dialog::TurnOutcome::Booked { reference } => ("booked", Some(reference.clone())),
+        va_dialog::TurnOutcome::TransferredToHuman => ("transferred", None),
+        va_dialog::TurnOutcome::EmergencyEscalated => ("emergency", None),
+        va_dialog::TurnOutcome::Continue => ("continue", None),
+    };
+    out.push(
+        serde_json::json!({"type": "outcome", "outcome": outcome, "booking_reference": reference})
+            .to_string(),
+    );
+    out
+}
+
+async fn simulator_session(socket: WebSocket, state: AppState) {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    let (mut sink, mut stream) = socket.split();
+    let call_id = format!("sim-{}", now_unix());
+    let mut runtime = CallRuntime::new(&call_id, &state);
+    let mut record = Some(CallRecord::new(
+        &call_id,
+        Provider::Fake,
+        "+91 90000 00000",
+        "+918047123456",
+        now_unix(),
+    ));
+
+    while let Some(Ok(Message::Text(text))) = stream.next().await {
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(&text) else {
+            break;
+        };
+        match msg["type"].as_str() {
+            Some("start") => {
+                if let Some(lang) = msg["language"].as_str() {
+                    runtime.session.language = Language::from_detected(lang);
+                }
+                let greeting = runtime.engine.greeting(runtime.session.language);
+                let _ = runtime.session.answer();
+                let _ = runtime.session.greeting_done();
+                let frames = va_dialog::TtsProvider::synthesize(
+                    &va_dialog::FakeTts,
+                    &greeting,
+                    runtime.session.language,
+                )
+                .unwrap_or_default();
+                let turn = va_dialog::DialogTurn {
+                    caller_text: String::new(),
+                    reply_text: greeting,
+                    audio_frames: frames,
+                    epoch: runtime.session.epoch,
+                    tool_results: vec![],
+                    outcome: va_dialog::TurnOutcome::Continue,
+                    language: runtime.session.language,
+                    safety_floor: false,
+                    guardrail_applied: false,
+                };
+                for m in sim_bot_messages(&turn) {
+                    let _ = sink.send(Message::Text(m.into())).await;
+                }
+            }
+            Some("text") => {
+                let Some(caller_text) = msg["text"].as_str() else {
+                    continue;
+                };
+                let _ = runtime.session.caller_finished_speaking();
+                if let Some(r) = record.as_mut() {
+                    r.turns += 1;
+                }
+                if let Ok(turn) =
+                    runtime
+                        .engine
+                        .handle_utterance(&mut runtime.session, caller_text, None)
+                {
+                    runtime.transcript.push(va_store::TranscriptTurn {
+                        role: "caller".into(),
+                        text: turn.caller_text.clone(),
+                        language: turn.language.bcp47().into(),
+                    });
+                    runtime.transcript.push(va_store::TranscriptTurn {
+                        role: "bot".into(),
+                        text: turn.reply_text.clone(),
+                        language: turn.language.bcp47().into(),
+                    });
+                    persist_turn(&runtime, &turn, &mut record);
+                    let _ = runtime.session.start_speaking();
+                    let _ = runtime.session.greeting_done();
+                    for m in sim_bot_messages(&turn) {
+                        let _ = sink.send(Message::Text(m.into())).await;
+                    }
+                }
+            }
+            Some("audio") => {
+                if let Some(b64) = msg["pcm16_b64"].as_str() {
+                    if let Ok(bytes) = B64.decode(b64) {
+                        let pcm: Vec<i16> = bytes
+                            .chunks_exact(2)
+                            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                            .collect();
+                        for cmd in runtime.on_media(&pcm, &mut record) {
+                            if let CallCommand::PlayAudio { pcm16 } = cmd {
+                                let bytes: Vec<u8> =
+                                    pcm16.iter().flat_map(|s| s.to_le_bytes()).collect();
+                                let _ = sink.send(Message::Text(serde_json::json!({"type": "bot_audio", "pcm16_b64": B64.encode(bytes)}).to_string().into())).await;
+                            }
+                        }
+                    }
+                }
+            }
+            Some("audio_end") => {
+                // Flush: run the buffered utterance through STT + engine.
+                let utterance = std::mem::take(&mut runtime.utterance);
+                if !utterance.is_empty() {
+                    let _ = runtime.session.caller_finished_speaking();
+                    if let Some(r) = record.as_mut() {
+                        r.turns += 1;
+                    }
+                    if let Ok(turn) = runtime.engine.handle_audio(
+                        &mut runtime.session,
+                        runtime.stt.as_ref(),
+                        &utterance,
+                    ) {
+                        runtime.transcript.push(va_store::TranscriptTurn {
+                            role: "caller".into(),
+                            text: turn.caller_text.clone(),
+                            language: turn.language.bcp47().into(),
+                        });
+                        runtime.transcript.push(va_store::TranscriptTurn {
+                            role: "bot".into(),
+                            text: turn.reply_text.clone(),
+                            language: turn.language.bcp47().into(),
+                        });
+                        persist_turn(&runtime, &turn, &mut record);
+                        let _ = runtime.session.start_speaking();
+                        let _ = runtime.session.greeting_done();
+                        for m in sim_bot_messages(&turn) {
+                            let _ = sink.send(Message::Text(m.into())).await;
+                        }
+                    }
+                }
+            }
+            Some("stop") => break,
+            _ => {}
+        }
+    }
+    finish_record(&state, record, runtime.transcript);
+}
+
+/// Persist bookings + audit for one dialog turn (shared by simulator;
+/// carrier loops do the same inline in CallRuntime::on_media).
+fn persist_turn(
+    runtime: &CallRuntime,
+    turn: &va_dialog::DialogTurn,
+    record: &mut Option<CallRecord>,
+) {
+    let bookings = runtime.engine.bookings();
+    if let Ok(mut shared) = runtime.shared_schedule.lock() {
+        let mut s = va_clinic::Schedule::new();
+        s.restore(bookings.clone());
+        *shared = s;
+    }
+    if let Ok(mut store) = runtime.store.lock() {
+        let _ = store.save_bookings(&bookings);
+        if let va_dialog::TurnOutcome::Booked { reference } = &turn.outcome {
+            let _ = store.audit(va_store::AuditEntry {
+                at_unix: now_unix(),
+                event: "booking_confirmed".into(),
+                call_id: runtime.session.call_id.clone(),
+                detail: reference.clone(),
+            });
+            if let Some(r) = record.as_mut() {
+                r.booking_reference = Some(reference.clone());
+            }
+        }
+        if turn.guardrail_applied {
+            let _ = store.audit(va_store::AuditEntry {
+                at_unix: now_unix(),
+                event: "guardrail_triggered".into(),
+                call_id: runtime.session.call_id.clone(),
+                detail: "LLM text replaced by safe script".into(),
+            });
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -547,6 +750,15 @@ async fn main() {
     };
 
     let app = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html(include_str!("../static/index.html")) }),
+        )
+        .route(
+            "/simulator",
+            get(|| async { axum::response::Html(include_str!("../static/simulator.html")) }),
+        )
+        .route("/ws/simulator", get(simulator_ws))
         .route("/health", get(health))
         .route("/calls", get(list_calls))
         .route("/admin/calls", get(admin_calls))
