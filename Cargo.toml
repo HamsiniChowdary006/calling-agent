@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/va-core", "crates/va-audio", "crates/va-clinic", "crates/va-server"]
+members = ["crates/va-core", "crates/va-audio", "crates/va-clinic", "crates/va-telephony", "crates/va-server"]
 resolver = "2"
 
 [workspace.package]
@@ -12,6 +12,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+futures-util = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

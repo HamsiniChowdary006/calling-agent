@@ -7,6 +7,9 @@ license.workspace = true
 
 [dependencies]
 va-core = { path = "../va-core" }
+va-audio = { path = "../va-audio" }
+va-telephony = { path = "../va-telephony" }
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
