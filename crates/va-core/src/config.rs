@@ -87,6 +87,10 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    pub fn is_production(&self) -> bool {
+        self.env == AppEnv::Production
+    }
+
     pub fn from_map(map: &HashMap<String, String>) -> Result<Self, ConfigError> {
         let env = match map.get("APP_ENV").map(|s| s.as_str()) {
             Some("production") => AppEnv::Production,
