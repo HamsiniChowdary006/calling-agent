@@ -57,3 +57,13 @@ unsupported detections fall back safely and offer a language choice.
 - Recording off by default; only with the deployment's consent flow.
 - Phone numbers masked in logs; long digit runs redacted in transcripts.
 - Indian call media stays anchored in India (provider region pinning).
+
+
+## Status
+
+Slices PR1–PR9 are complete: foundation, audio, clinic domain,
+telephony, speech+dialog, storage+compliance, training+eval,
+admin UI + simulator, and ship hardening (Docker, runbook,
+handover). 86 tests green via `make check`. See `HANDOVER.md`
+for exactly what exists, what does not yet (trained models,
+live carrier trial, GitHub CI permission), and owner actions.

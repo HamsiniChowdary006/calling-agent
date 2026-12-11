@@ -1,0 +1,33 @@
+services:
+  server:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Secrets come from the host environment / secret manager, never
+      # from this file. See .env.example for the full list.
+      APP_ENV: "${APP_ENV:-development}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+      SIDECAR_URL: "${SIDECAR_URL:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+    volumes:
+      - va-data:/data
+    restart: unless-stopped
+
+  # Optional local speech sidecar. Default profile runs the stub
+  # (contract testing only). For real models, run training/serve.py
+  # on a host with the models downloaded and point SIDECAR_URL at it.
+  sidecar:
+    image: python:3.12-slim
+    profiles: ["sidecar"]
+    working_dir: /app
+    volumes:
+      - ./training:/app
+    command: ["python", "serve.py", "--stub", "--port", "8091"]
+    ports:
+      - "8091:8091"
+
+volumes:
+  va-data:

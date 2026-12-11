@@ -106,7 +106,10 @@ pub fn system_prompt(config: &ClinicConfig) -> String {
 }
 
 pub struct ToolExecutor {
-    pub schedule: Schedule,
+    /// Shared across concurrent calls: tool execution locks per call,
+    /// so two simultaneous callers can never double-book or lose
+    /// each other's bookings to a write-back race.
+    pub schedule: std::sync::Arc<std::sync::Mutex<Schedule>>,
     pending_reference: Option<String>,
     pending_phone_last4: Option<String>,
     readback_done: bool,
@@ -118,6 +121,10 @@ impl ToolExecutor {
     }
 
     pub fn with_schedule(schedule: Schedule) -> Self {
+        Self::with_shared_schedule(std::sync::Arc::new(std::sync::Mutex::new(schedule)))
+    }
+
+    pub fn with_shared_schedule(schedule: std::sync::Arc<std::sync::Mutex<Schedule>>) -> Self {
         Self {
             schedule,
             pending_reference: None,
@@ -127,10 +134,11 @@ impl ToolExecutor {
     }
 
     pub fn execute(&mut self, config: &ClinicConfig, call: &ToolCall) -> ToolResult {
+        let mut schedule = self.schedule.lock().expect("schedule lock");
         let arg = |k: &str| call.arguments[k].as_str().unwrap_or_default().to_string();
         match call.name.as_str() {
             "list_slots" => {
-                let slots = self.schedule.available_slots(config, &arg("doctor_id"), &arg("date"));
+                let slots = schedule.available_slots(config, &arg("doctor_id"), &arg("date"));
                 if slots.is_empty() {
                     ToolResult {
                         name: call.name.clone(),
@@ -159,7 +167,7 @@ impl ToolExecutor {
                     &arg("slot"),
                     VisitType::New,
                 );
-                match self.schedule.propose(config, &req) {
+                match schedule.propose(config, &req) {
                     Ok(booking) => {
                         self.pending_reference = Some(booking.reference.clone());
                         self.pending_phone_last4 = Some(booking.phone_last4.clone());
@@ -191,7 +199,7 @@ impl ToolExecutor {
                 }
                 let reference = self.pending_reference.clone().unwrap_or_default();
                 let last4 = self.pending_phone_last4.clone().unwrap_or_default();
-                match self.schedule.confirm(&reference, &last4) {
+                match schedule.confirm(&reference, &last4) {
                     Ok(b) => {
                         self.readback_done = false;
                         ToolResult {
@@ -212,7 +220,7 @@ impl ToolExecutor {
                     },
                 }
             }
-            "lookup_booking" => match self.schedule.lookup(&arg("reference"), &arg("phone_last4")) {
+            "lookup_booking" => match schedule.lookup(&arg("reference"), &arg("phone_last4")) {
                 Ok(b) => ToolResult {
                     name: call.name.clone(),
                     ok: true,
@@ -229,7 +237,7 @@ impl ToolExecutor {
                     booking_reference: None,
                 },
             },
-            "cancel_booking" => match self.schedule.cancel(&arg("reference"), &arg("phone_last4")) {
+            "cancel_booking" => match schedule.cancel(&arg("reference"), &arg("phone_last4")) {
                 Ok(b) => ToolResult {
                     name: call.name.clone(),
                     ok: true,

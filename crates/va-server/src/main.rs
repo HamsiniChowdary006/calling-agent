@@ -231,8 +231,8 @@ struct CallRuntime {
     utterance: Vec<i16>,
     speaking: bool,
     transcript: Vec<va_store::TranscriptTurn>,
-    shared_schedule: Arc<Mutex<va_clinic::Schedule>>,
     store: Arc<Mutex<Box<dyn va_store::Store>>>,
+    last_persisted_bookings: Vec<va_clinic::Booking>,
 }
 
 impl CallRuntime {
@@ -259,17 +259,21 @@ impl CallRuntime {
             Some(url) => Box::new(va_dialog::SidecarStt::new(url)),
             None => Box::new(va_dialog::FakeStt::new(vec![])),
         };
-        let schedule_snapshot = state.schedule.lock().map(|s| s.clone()).unwrap_or_default();
         Self {
             session: CallSession::new(call_id, Language::EnIn),
-            engine: va_dialog::DialogEngine::with_schedule(config, llm, tts, schedule_snapshot),
+            engine: va_dialog::DialogEngine::with_shared_schedule(
+                config,
+                llm,
+                tts,
+                state.schedule.clone(),
+            ),
             stt,
             vad: va_audio::EnergyVad::telephony_default(),
             utterance: Vec::new(),
             speaking: false,
             transcript: Vec::new(),
-            shared_schedule: state.schedule.clone(),
             store: state.store.clone(),
+            last_persisted_bookings: Vec::new(),
         }
     }
 
@@ -326,16 +330,17 @@ impl CallRuntime {
                         text: turn.reply_text.clone(),
                         language: turn.language.bcp47().into(),
                     });
-                    // Persist bookings after every turn so a crash
-                    // mid-call cannot lose a confirmed booking.
+                    // Persist bookings when they changed so a crash
+                    // mid-call cannot lose a confirmed booking. The
+                    // shared schedule is authoritative across calls.
                     let bookings = self.engine.bookings();
-                    if let Ok(mut shared) = self.shared_schedule.lock() {
-                        let mut s = va_clinic::Schedule::new();
-                        s.restore(bookings.clone());
-                        *shared = s;
+                    if bookings != self.last_persisted_bookings {
+                        self.last_persisted_bookings = bookings.clone();
+                        if let Ok(mut store) = self.store.lock() {
+                            let _ = store.save_bookings(&bookings);
+                        }
                     }
                     if let Ok(mut store) = self.store.lock() {
-                        let _ = store.save_bookings(&bookings);
                         if let va_dialog::TurnOutcome::Booked { reference } = &turn.outcome {
                             let _ = store.audit(va_store::AuditEntry {
                                 at_unix: now_unix(),
@@ -606,7 +611,7 @@ async fn simulator_session(socket: WebSocket, state: AppState) {
                         text: turn.reply_text.clone(),
                         language: turn.language.bcp47().into(),
                     });
-                    persist_turn(&runtime, &turn, &mut record);
+                    persist_turn(&mut runtime, &turn, &mut record);
                     let _ = runtime.session.start_speaking();
                     let _ = runtime.session.greeting_done();
                     for m in sim_bot_messages(&turn) {
@@ -654,7 +659,7 @@ async fn simulator_session(socket: WebSocket, state: AppState) {
                             text: turn.reply_text.clone(),
                             language: turn.language.bcp47().into(),
                         });
-                        persist_turn(&runtime, &turn, &mut record);
+                        persist_turn(&mut runtime, &turn, &mut record);
                         let _ = runtime.session.start_speaking();
                         let _ = runtime.session.greeting_done();
                         for m in sim_bot_messages(&turn) {
@@ -673,18 +678,19 @@ async fn simulator_session(socket: WebSocket, state: AppState) {
 /// Persist bookings + audit for one dialog turn (shared by simulator;
 /// carrier loops do the same inline in CallRuntime::on_media).
 fn persist_turn(
-    runtime: &CallRuntime,
+    runtime: &mut CallRuntime,
     turn: &va_dialog::DialogTurn,
     record: &mut Option<CallRecord>,
 ) {
+    // The shared schedule is authoritative; persist only on change.
     let bookings = runtime.engine.bookings();
-    if let Ok(mut shared) = runtime.shared_schedule.lock() {
-        let mut s = va_clinic::Schedule::new();
-        s.restore(bookings.clone());
-        *shared = s;
+    if bookings != runtime.last_persisted_bookings {
+        runtime.last_persisted_bookings = bookings.clone();
+        if let Ok(mut store) = runtime.store.lock() {
+            let _ = store.save_bookings(&bookings);
+        }
     }
     if let Ok(mut store) = runtime.store.lock() {
-        let _ = store.save_bookings(&bookings);
         if let va_dialog::TurnOutcome::Booked { reference } = &turn.outcome {
             let _ = store.audit(va_store::AuditEntry {
                 at_unix: now_unix(),
@@ -705,6 +711,30 @@ fn persist_turn(
             });
         }
     }
+}
+
+async fn security_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        "nosniff".parse().expect("header"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, "DENY".parse().expect("header"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        "no-referrer".parse().expect("header"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:"
+            .parse()
+            .expect("header"),
+    );
+    response
 }
 
 #[tokio::main]
@@ -770,6 +800,7 @@ async fn main() {
         .route("/webhooks/exotel/bot", post(exotel_bot))
         .route("/ws/plivo", get(plivo_ws))
         .route("/ws/exotel", get(exotel_ws))
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     tracing::info!("listening on {addr}");
