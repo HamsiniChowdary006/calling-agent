@@ -115,3 +115,22 @@ Trial: ₹0 out of pocket while credits last (Plivo ~₹1,000 credits,
 Sarvam ₹100, Exotel ₹500/7d — verify in consoles). Paid pilot
 estimate if budget lifts: ~₹815/month incl. GST at 100 calls/month
 (see ZERO_BUDGET.md).
+
+
+## College path (no business documents) — Twilio trial
+
+Indian DIDs need GST/CIN/Udyam KYC; a college project has none.
+Twilio's trial needs only name/email/phone (no card), includes a
+trial number and 75 voice minutes, and the adapter is built (PR11):
+
+1. Sign up at twilio.com/try-twilio; note the trial number.
+2. Number → Voice configuration → webhook: POST
+   `https://<tunnel>/webhooks/twilio/voice`.
+3. `.env`: `TWILIO_AUTH_TOKEN=<console auth token>` plus the trial
+   budget block above (period cap = value you are willing to burn;
+   Twilio telephony estimates ≈110 paise/min in CDRs).
+4. Call the US trial number from your phone (international dialing
+   charges apply on your mobile plan, or use a VoIP app). Trial
+   accounts play a short Twilio announcement first — expected.
+5. Teardown: release the number / let the 30-day trial expire,
+   rotate the auth token.

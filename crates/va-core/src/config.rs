@@ -81,6 +81,7 @@ pub struct AppConfig {
     pub plivo_auth_id: Option<SecretString>,
     pub plivo_auth_token: Option<SecretString>,
     pub exotel_api_key: Option<SecretString>,
+    pub twilio_auth_token: Option<SecretString>,
     pub sarvam_api_key: Option<SecretString>,
     pub llm_api_key: Option<SecretString>,
     pub hf_token: Option<SecretString>,
@@ -106,6 +107,7 @@ impl AppConfig {
             plivo_auth_id: get("PLIVO_AUTH_ID"),
             plivo_auth_token: get("PLIVO_AUTH_TOKEN"),
             exotel_api_key: get("EXOTEL_API_KEY"),
+            twilio_auth_token: get("TWILIO_AUTH_TOKEN"),
             sarvam_api_key: get("SARVAM_API_KEY"),
             llm_api_key: get("LLM_API_KEY"),
             hf_token: get("HF_TOKEN"),
@@ -123,10 +125,11 @@ impl AppConfig {
         if self.env != AppEnv::Production {
             return Ok(());
         }
-        let fields: [(&'static str, &Option<SecretString>); 6] = [
+        let fields: [(&'static str, &Option<SecretString>); 7] = [
             ("PLIVO_AUTH_ID", &self.plivo_auth_id),
             ("PLIVO_AUTH_TOKEN", &self.plivo_auth_token),
             ("EXOTEL_API_KEY", &self.exotel_api_key),
+            ("TWILIO_AUTH_TOKEN", &self.twilio_auth_token),
             ("SARVAM_API_KEY", &self.sarvam_api_key),
             ("LLM_API_KEY", &self.llm_api_key),
             ("HF_TOKEN", &self.hf_token),

@@ -9,6 +9,10 @@
 //! - `POST /webhooks/exotel/bot` — Exotel bot endpoint; returns the
 //!   per-call wss URL JSON
 //! - `GET /ws/exotel` — Exotel AgentStream WebSocket (PCM16)
+//! - `POST /webhooks/twilio/voice` — Twilio voice webhook (college
+//!   trial path, US number); verifies X-Twilio-Signature when a
+//!   token is configured, returns `<Connect><Stream>` TwiML
+//! - `GET /ws/twilio` — Twilio Media Streams WebSocket (μ-law)
 //! - `GET /calls` — CDR list (masked numbers only)
 //!
 //! PR5: WS loops run the real dialog engine (safety floor, tools,
@@ -32,7 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use va_core::config::AppConfig;
 use va_core::{BudgetGuard, CallSession, Language};
 use va_telephony::cdr::{admit_call, CallOutcome, CallRecord, CdrStore};
-use va_telephony::{exotel, plivo, CallCommand, CallEvent, Provider};
+use va_telephony::{exotel, plivo, twilio, CallCommand, CallEvent, Provider};
 
 #[derive(Clone)]
 struct AppState {
@@ -57,7 +61,7 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "service": "inbound-voice-agent",
         "mode": if state.config.is_production() { "production" } else { "development" },
-        "providers": ["plivo", "exotel", "fake"],
+        "providers": ["plivo", "exotel", "twilio", "fake"],
         "languages": Language::all().iter().map(|l| l.bcp47()).collect::<Vec<_>>(),
         "budget_cap_paise": state.guard.lock().map(|g| g.period_cap_paise).unwrap_or(0),
     }))
@@ -506,6 +510,141 @@ async fn exotel_session(socket: WebSocket, state: AppState) {
     );
 }
 
+/// Parse an application/x-www-form-urlencoded body into pairs.
+fn parse_form(body: &str) -> Vec<(String, String)> {
+    fn decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                b'%' if i + 2 < bytes.len() => {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                    match u8::from_str_radix(hex, 16) {
+                        Ok(b) => {
+                            out.push(b);
+                            i += 3;
+                        }
+                        Err(_) => {
+                            out.push(bytes[i]);
+                            i += 1;
+                        }
+                    }
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| match pair.split_once('=') {
+            Some((k, v)) => (decode(k), decode(v)),
+            None => (decode(pair), String::new()),
+        })
+        .collect()
+}
+
+/// Twilio voice webhook. Signature enforced whenever a token is
+/// configured. Zero budget answers with a polite <Say> refusal.
+async fn twilio_voice(State(state): State<AppState>, headers: HeaderMap, body: String) -> Response {
+    let params = parse_form(&body);
+    if let Some(token) = &state.config.twilio_auth_token {
+        let url = format!("{}/webhooks/twilio/voice", state.public_base_url);
+        let sig = headers
+            .get("x-twilio-signature")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if twilio::verify_signature(&url, &params, sig, token.expose()).is_err() {
+            return (StatusCode::FORBIDDEN, "bad signature").into_response();
+        }
+    }
+    let guard = state.guard.lock().expect("guard lock");
+    if admit_call(Provider::Twilio, &guard).is_err() {
+        return (
+            [(header::CONTENT_TYPE, "text/xml")],
+            twilio::twiml_refusal(),
+        )
+            .into_response();
+    }
+    drop(guard);
+    let get = |k: &str| {
+        params
+            .iter()
+            .find(|(name, _)| name == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let wss = state
+        .public_base_url
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    (
+        [(header::CONTENT_TYPE, "text/xml")],
+        twilio::twiml_stream(&format!("{wss}/ws/twilio"), &get("From"), &get("To")),
+    )
+        .into_response()
+}
+
+async fn twilio_ws(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| twilio_session(socket, state))
+}
+
+async fn twilio_session(socket: WebSocket, state: AppState) {
+    let (mut sink, mut stream) = socket.split();
+    let mut runtime: Option<CallRuntime> = None;
+    let mut record: Option<CallRecord> = None;
+    let mut stream_sid = String::new();
+
+    while let Some(Ok(Message::Text(text))) = stream.next().await {
+        match twilio::parse_event(&text) {
+            Ok((Some(CallEvent::Started { call_id, from, to }), sid)) => {
+                if let Some(sid) = sid {
+                    stream_sid = sid;
+                }
+                let mut rt = CallRuntime::new(&call_id, &state);
+                record = Some(CallRecord::new(
+                    &call_id,
+                    Provider::Twilio,
+                    &from,
+                    &to,
+                    now_unix(),
+                ));
+                for cmd in rt.greeting_commands() {
+                    if let Ok(wire) = twilio::encode_command(&cmd, &stream_sid) {
+                        let _ = sink.send(Message::Text(wire.into())).await;
+                    }
+                }
+                runtime = Some(rt);
+            }
+            Ok((Some(CallEvent::Media { pcm16 }), _)) => {
+                if let Some(rt) = runtime.as_mut() {
+                    for cmd in rt.on_media(&pcm16, &mut record) {
+                        if let Ok(wire) = twilio::encode_command(&cmd, &stream_sid) {
+                            let _ = sink.send(Message::Text(wire.into())).await;
+                        }
+                    }
+                }
+            }
+            Ok((Some(CallEvent::Stopped { .. }), _)) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    finish_record(
+        &state,
+        record,
+        runtime.map(|rt| rt.transcript).unwrap_or_default(),
+    );
+}
+
 fn finish_record(
     state: &AppState,
     record: Option<CallRecord>,
@@ -848,6 +987,8 @@ async fn main() {
         .route("/webhooks/exotel/bot", post(exotel_bot))
         .route("/ws/plivo", get(plivo_ws))
         .route("/ws/exotel", get(exotel_ws))
+        .route("/webhooks/twilio/voice", post(twilio_voice))
+        .route("/ws/twilio", get(twilio_ws))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

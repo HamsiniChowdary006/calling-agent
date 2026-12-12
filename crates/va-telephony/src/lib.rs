@@ -7,6 +7,10 @@
 //! - **Exotel** (secondary): Voicebot/AgentStream JSON events
 //!   (connected/start/media/dtmf/mark/stop), PCM16 audio, `clear` for
 //!   barge-in, Basic-auth verification.
+//! - **Twilio** (college/trial path): Media Streams over US trial
+//!   numbers — no business KYC, unlike Indian DIDs. TwiML
+//!   `<Connect><Stream>`, μ-law media, `clear` barge-in, HMAC-SHA1
+//!   webhook signatures.
 //!
 //! All provider audio is normalized to 16kHz PCM frames at this
 //! boundary, so the dialog pipeline never sees wire formats. The
@@ -19,6 +23,7 @@ pub mod cdr;
 pub mod exotel;
 pub mod fake;
 pub mod plivo;
+pub mod twilio;
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +31,7 @@ use serde::{Deserialize, Serialize};
 pub enum Provider {
     Plivo,
     Exotel,
+    Twilio,
     Fake,
 }
 
@@ -38,6 +44,7 @@ impl Provider {
         match self {
             Provider::Plivo => "plivo",
             Provider::Exotel => "exotel",
+            Provider::Twilio => "twilio",
             Provider::Fake => "fake",
         }
     }
