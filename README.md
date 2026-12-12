@@ -33,7 +33,7 @@ in `docs/API_KEYS_NEEDED.md` — never commit them; use `.env` (see
 ## Architecture (summary)
 
 ```
-Caller -> Indian DID (Plivo/Exotel) -> WebSocket media stream (8kHz)
+Caller -> DID (Plivo/Exotel India, Twilio trial) -> WebSocket media stream (8kHz)
        -> va-audio (resample, Silero VAD, turn detection)
        -> STT (Sarvam Saaras / local Indic model) -> language detect
        -> Dialog + LLM (tools) -> clause segmenter
@@ -61,9 +61,12 @@ unsupported detections fall back safely and offer a language choice.
 
 ## Status
 
-Slices PR1–PR9 are complete: foundation, audio, clinic domain,
-telephony, speech+dialog, storage+compliance, training+eval,
-admin UI + simulator, and ship hardening (Docker, runbook,
-handover). 86 tests green via `make check`. See `HANDOVER.md`
+Slices PR1–PR12 are complete: foundation, audio, clinic domain,
+telephony (Plivo/Exotel/Twilio), speech+dialog, storage+compliance,
+training+eval, admin UI + simulator, ship hardening, trial
+readiness, and the college demo pack. 93 tests green via
+`make check`. This is a college project: the demo runs on the
+browser simulator, with a Twilio US trial number as the real-phone
+path (Indian DIDs need business KYC). See `docs/COLLEGE_DEMO.md`. See `HANDOVER.md`
 for exactly what exists, what does not yet (trained models,
 live carrier trial, GitHub CI permission), and owner actions.

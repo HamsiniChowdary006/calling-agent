@@ -34,11 +34,15 @@ accurate about what exists and what does not.
   account) and a GPU host. Local speech runs via the sidecar once
   models are downloaded; until then the agent rehearses with
   typed turns and deterministic fakes.
-- **No live carrier call has been made.** Plivo/Exotel adapters are
-  implemented against provider documentation and verified over
-  local WebSockets; the real-phone demo is the trial phase
-  (`docs/TRIAL_DEMO.md`), gated on trial accounts + keys from the
-  owner. Sarvam adapters are budget-gated and untested live.
+- **No live carrier call has been made.** Plivo/Exotel/Twilio
+  adapters are implemented against provider documentation and
+  verified over local WebSockets (Twilio webhook signature, TwiML,
+  greeting media, and CDR persistence verified live locally in
+  PR11). This is a college project without business KYC documents,
+  so Indian DIDs are unavailable; the real-phone demo path is a
+  Twilio US trial number (`docs/TRIAL_DEMO.md`, college path),
+  gated on a trial account from the owner. Sarvam adapters are
+  budget-gated and untested live.
 - **GitHub CI is not running.** `.github/workflows/check.yml` is
   written but the Muse GitHub App lacks Workflows permission
   (403). Owner action: grant Workflows read/write to the app, or
