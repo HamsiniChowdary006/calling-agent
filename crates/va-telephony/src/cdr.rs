@@ -58,8 +58,9 @@ impl CallRecord {
             .unwrap_or(0)
     }
 
-    /// Close the record and price it with the published India rates
-    /// (Plivo telephony 38p/min, Sarvam STT 49p/min, TTS 200p/1k chars).
+    /// Close the record and price it at published rates (telephony:
+    /// Plivo/Exotel India 38p/min; Twilio US inbound + Media Streams
+    /// ≈110p/min; Sarvam STT 49p/min, TTS 200p/1k chars).
     /// Fake calls are priced at zero.
     pub fn finish(&mut self, ended_unix: u64, outcome: CallOutcome, bot_chars: u64) {
         self.ended_unix = Some(ended_unix);
@@ -67,7 +68,7 @@ impl CallRecord {
         self.estimated_cost_paise = if self.provider.is_paid() {
             BudgetGuard::estimate_call_paise(
                 self.duration_secs() as f64 / 60.0,
-                38,
+                telephony_paise_per_min(self.provider),
                 49,
                 bot_chars,
                 200,
@@ -79,13 +80,25 @@ impl CallRecord {
     }
 }
 
+/// Telephony rate estimate per minute, in paise, by provider.
+pub fn telephony_paise_per_min(provider: Provider) -> u64 {
+    match provider {
+        Provider::Plivo | Provider::Exotel => 38,
+        // Twilio US inbound ~$0.0085/min + Media Streams ~$0.0044/min
+        // ≈ $0.0129/min ≈ 110 paise at ₹85/$.
+        Provider::Twilio => 110,
+        Provider::Fake => 0,
+    }
+}
+
 /// Admit a call: fake always; paid only if the guard can cover the
 /// estimated first minute at published rates.
 pub fn admit_call(provider: Provider, guard: &BudgetGuard) -> Result<(), TelephonyError> {
     if !provider.is_paid() {
         return Ok(());
     }
-    let first_minute = BudgetGuard::estimate_call_paise(1.0, 38, 49, 300, 200, 30);
+    let first_minute =
+        BudgetGuard::estimate_call_paise(1.0, telephony_paise_per_min(provider), 49, 300, 200, 30);
     if guard.can_spend(first_minute, 0, 0) {
         Ok(())
     } else {
