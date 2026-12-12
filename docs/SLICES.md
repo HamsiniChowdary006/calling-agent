@@ -57,3 +57,4 @@ test counts for review, same workflow as the email-blasting project.
 
 - PR10 Trial readiness: BudgetGuard env caps + spend recording, Sarvam runtime selection, TRIAL_DEMO checklist + rehearsal evidence.
 - PR11 Twilio adapter: Media Streams (TwiML Connect/Stream, μ-law, clear barge-in, HMAC-SHA1 webhook signature), college trial path without business KYC.
+- PR12 College demo pack: walkthrough, viva Q&A, report outline; README/HANDOVER updated to PR12 state.
